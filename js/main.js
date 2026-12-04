@@ -149,11 +149,81 @@ async function fetchJSON(url) {
   return response.json();
 }
 
+// the site's "no picture yet" images (the same one for a game: inc/bootstrap.php game_placeholder())
+const gamePlaceholder = (id) => `/assets/gamarenopic${(Math.abs(parseInt(id, 10) || 0) % 3) + 1}.jpg`;
+
+// a game's engines: "Unity, Godot" when it changed engine during development (inc/sheet_source.php)
+const engineList = (g) => String(g.engine || "").split(",").map((e) => e.trim()).filter(Boolean);
+
 function normalizeListData(data, key) {
-  if (Array.isArray(data)) return data;
-  if (data && Array.isArray(data[key])) return data[key];
-  return [];
+  let list = [];
+  if (Array.isArray(data)) list = data;
+  else if (data && Array.isArray(data[key])) list = data[key];
+  if (key === "games") {
+    // games that are hidden in the admin (like ones added from the sheet that aren't checked yet)
+    list = list.filter((g) => g && !g.hidden);
+    // downloads hidden in the admin aren't shown
+    list.forEach((g) => { if (Array.isArray(g.downloads)) g.downloads = g.downloads.filter((d) => d && !d.hidden); });
+    list.forEach((g) => { if (!g.thumbnail) g.thumbnail = gamePlaceholder(g.id); });
+  }
+  return list;
 }
+
+// downloads per platform (game page and popup): picking a version shows its download buttons
+document.addEventListener("change", (e) => {
+  const select = e.target;
+  if (!(select instanceof HTMLSelectElement) || !select.hasAttribute("data-dl-select")) return;
+  const platform = select.closest("[data-dl-platform]");
+  if (!platform) return;
+  platform.querySelectorAll("[data-dl-panel]").forEach((p) => { p.hidden = p.dataset.dlPanel !== select.value; });
+  // that version's downloads from the archive
+  showDownloadCount(platform);
+});
+
+// the shown version's archive downloads next to the platform name (icon + number)
+function showDownloadCount(platform) {
+  const shown = platform.querySelector("[data-dl-panel]:not([hidden])");
+  const count = platform.querySelector("[data-dl-downloads]");
+  if (!count || !shown) return;
+  const n = shown.dataset.downloads || "";
+  count.querySelector("b").textContent = n;
+  count.hidden = n === "";
+}
+
+// popup: the archive's download counts per version (inc/archive_counts.php via api/archive-counts.php)
+async function fillDownloadCounts(container) {
+  const builds = new Set();
+  container.querySelectorAll("[data-builds]").forEach((p) => p.dataset.builds.split(",").filter(Boolean).forEach((b) => builds.add(b)));
+  if (!builds.size) return;
+  let counts = {};
+  try {
+    const res = await fetch(`/api/archive-counts.php?builds=${[...builds].join(",")}`);
+    if (res.ok) counts = (await res.json()).counts || {};
+  } catch { return; }
+  container.querySelectorAll("[data-dl-platform]").forEach((platform) => {
+    platform.querySelectorAll("[data-builds]").forEach((p) => {
+      const ids = p.dataset.builds.split(",").filter((b) => b in counts);
+      if (!ids.length) return;
+      p.dataset.downloads = ids.reduce((sum, b) => sum + counts[b], 0).toLocaleString("en-US");
+    });
+    showDownloadCount(platform);
+    // the counts in the version list too
+    platform.querySelectorAll("[data-dl-select] option").forEach((o) => {
+      const p = platform.querySelector(`[data-dl-panel="${o.value}"]`);
+      if (p && p.dataset.downloads) o.textContent = `${o.dataset.name} · ${p.dataset.downloads} download${p.dataset.downloads === "1" ? "" : "s"}`;
+    });
+  });
+}
+
+// a game picture in s/<n>/ that isn't on the server (yet): show a placeholder instead of a broken image
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || img.dataset.noPic) return;
+  const m = /\/s\/(\d+)\/[^/]+$/.exec(img.getAttribute("src") || "");
+  if (!m) return;
+  img.dataset.noPic = "1";
+  img.src = gamePlaceholder(m[1]);
+}, true);
 
 function formatDate(dateString) {
   // timeZone: UTC matters. "YYYY-MM-DD" parses as UTC midnight, so local
@@ -827,8 +897,8 @@ function initGameDetailPanel(options = {}) {
       // Flash games on flash.mare.by: "Play" opens the game page, which shows the player
       const playHere = (d) => isPlay(d) && item.id != null && embeddablePlayUrl(d.url) && canEmbedPlayer();
       const trackAttr = (d) => (d._type === "source" || item.id == null ? "" : ` data-track="${isPlay(d) ? "play" : "download"}" data-track-game="${escapeHtml(String(item.id))}"`);
-      downloadsEl.innerHTML = entries.map(d => `
-      <div class="download-row">
+      const rowHtml = (d) => `
+      <div class="download-row" data-version="${escapeHtml(`${d.version || ""} ${d.label || ""}`.toLowerCase())}">
       <div class="download-row__btns">
       ${playHere(d)
         ? `<a class="download-row__btn" href="${gamePath(item)}#play"${trackAttr(d)}>${d.buttonText || DOWNLOAD_BUTTON_TEXT[d._type] || "Play"}</a>`
@@ -842,7 +912,45 @@ function initGameDetailPanel(options = {}) {
         ${d.version ? `<span class="download-row__version">${d.version}</span>` : ""}
         </span>
         </div>
-        `).join("");
+        `;
+      // per platform: a list to pick the version (newest first), like game.php
+      const author = entries.filter((d) => d.type === "source" && d.url === item.url);
+      const groups = new Map();
+      entries.filter((d) => !author.includes(d)).forEach((d) => {
+        const key = String(d.label || "download").trim().toLowerCase();
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(d);
+      });
+      const versionName = (d) => {
+        const v = String(d.version || "").trim();
+        if (v) return v;
+        const m = /(?:games\.mare\.by\/|flash\.mare\.by\/g\?id=)(\d+)$/.exec(d.url || "");
+        return m ? `Build ${m[1]}` : "Download";
+      };
+      const platformHtml = (list) => {
+        const byVersion = new Map();
+        [...list].reverse().forEach((d) => {
+          const k = versionName(d).toLowerCase();
+          if (!byVersion.has(k)) byVersion.set(k, { name: versionName(d), rows: [] });
+          byVersion.get(k).rows.unshift(d);
+        });
+        const versions = [...byVersion.values()];
+        const label = escapeHtml(String(list[0].label || "").trim() || "Download");
+        const meta = versions.length === 1
+          ? (String(versions[0].rows[0].version || "").trim() ? `<span class="dl-platform__version">${escapeHtml(versions[0].name)}</span>` : "")
+          : `<span class="dl-platform__count">${versions.length} versions</span>`;
+        const head = `<div class="dl-platform__head"><span class="dl-platform__name">${label}</span><span class="dl-platform__meta">${meta}<span class="dl-platform__downloads" data-dl-downloads title="Downloads of this version from the archive" hidden>${DOWNLOAD_SVG} <b></b></span></span></div>`
+          + (versions.length === 1 ? "" : `<select class="dl-platform__select" data-dl-select aria-label="${label} version">${versions.map((v, i) =>
+            `<option value="${i}" data-name="${escapeHtml(v.name)}${i === 0 ? " (newest)" : ""}">${escapeHtml(v.name)}${i === 0 ? " (newest)" : ""}</option>`).join("")}</select>`);
+        const buildsOf = (rows) => [...new Set(rows.map((d) => (/(?:games\.mare\.by\/|flash\.mare\.by\/g\?id=)(\d+)$/.exec(d.url || "") || [])[1]).filter(Boolean))].join(",");
+        const panels = versions.map((v, i) => `<div class="dl-version-panel" data-dl-panel="${i}" data-builds="${buildsOf(v.rows)}"${i ? " hidden" : ""}>${v.rows.map(rowHtml).join("")}</div>`).join("");
+        return `<div class="dl-platform" data-dl-platform>${head}${panels}</div>`;
+      };
+      const severalVersions = [...groups.values()].some((list) => new Set(list.map((d) => versionName(d).toLowerCase())).size > 1);
+      downloadsEl.innerHTML = author.map(rowHtml).join("")
+        + (severalVersions ? `<p class="dl-tip">Doesn't a version work for you? Pick another one from the list and try that. The one with the most downloads usually works best.</p>` : "")
+        + [...groups.values()].map(platformHtml).join("");
+      fillDownloadCounts(downloadsEl);
     }
 
 
@@ -1856,7 +1964,7 @@ function gameMatchesFilters(game, filters) {
   if (releaseYears.size && !releaseYears.has(releaseYearOf(game))) return false;
   if (playtimes.size && !playtimes.has(game.playtime)) return false;
   if (statuses.size && !statuses.has(game.status)) return false;
-  if (engines.size && !engines.has(game.engine)) return false;
+  if (engines.size && !engineList(game).some((e) => engines.has(e))) return false;
   if (platforms.size && !(game.platforms || []).some((p) => platforms.has(p))) return false;
 
   return true;
@@ -1869,7 +1977,7 @@ const FACET_VALUES = {
   releaseYears: (g) => [releaseYearOf(g)],
   playtimes: (g) => (g.playtime ? [g.playtime] : []),
   statuses: (g) => (g.status ? [g.status] : []),
-  engines: (g) => (g.engine ? [g.engine] : []),
+  engines: (g) => engineList(g),
   platforms: (g) => g.platforms || [],
 };
 
@@ -3069,7 +3177,7 @@ async function initAccountBookmarks() {
   } catch {}
   try {
     const data = await fetch("/data/games.json").then((r) => r.json());
-    const map = new Map((data.games || data).map((g) => [String(g.id), g]));
+    const map = new Map(normalizeListData(data, "games").map((g) => [String(g.id), g]));
     const games = ids.map((id) => map.get(id)).filter(Boolean);
     grid.innerHTML = games.map((g) => renderGameCard(g, { upcoming: g.status === "In Development" || g.status === UPCOMING_STATUS })).join("");
     bindGameCards(grid, map, null);

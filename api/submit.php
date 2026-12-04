@@ -45,7 +45,7 @@ try {
     $kind = in_array($_POST['kind'] ?? '', ['edit', 'resource'], true) ? $_POST['kind'] : 'game';
     $game = null;
     if ($kind === 'edit') {
-        $game = find_game($_POST['game'] ?? '');
+        $game = find_public_game($_POST['game'] ?? '');
         if (!$game) fail('Please pick the game you want to correct.', 400, 'game');
     }
 
@@ -125,7 +125,7 @@ try {
     $v['tags'] = $pick('tags', $known['other']);
     $v['warnings'] = $pick('warnings', SUBMIT_WARNINGS);
     $v['characters'] = $pick('characters', SUBMIT_CHARACTERS);
-    $v['shortDescription'] = $str('shortDescription', 200, 'short description');
+    $v['shortDescription'] = $str('shortDescription', 160, 'short description');
     $v['fullDescription'] = $str('fullDescription', 5000, 'description', true);
 
     $links = [];
@@ -149,7 +149,7 @@ try {
 
     if ($kind === 'game') {
         if ($v['status'] !== 'Upcoming' && !$links) fail('Please add at least one link where the game can be found.', 400, 'links');
-        if ($v['fullDescription'] === '' && $v['shortDescription'] === '') fail('Please tell us a bit about the game.', 400, 'fullDescription');
+        if ($v['fullDescription'] === '') fail('Please tell us a bit about the game.', 400, 'fullDescription');
     }
 
     $imageUrls = array_values(array_filter(array_map('trim', preg_split('/\s+/', $str('image_urls', 3000, 'list of picture links', true)) ?: [])));

@@ -9,6 +9,7 @@
 declare(strict_types=1);
 require __DIR__ . '/inc/auth.php';
 require_once __DIR__ . '/inc/submissions.php'; // video_entry()
+require_once __DIR__ . '/inc/archive_counts.php'; // downloads per version (games.mare.by)
 
 /** Sites whose game player may be shown inside our game page (they allow being framed). */
 const EMBED_PLAY_HOSTS = ['flash.mare.by'];
@@ -23,7 +24,7 @@ $canAct = $me && user_verified($me); // logged in with a confirmed email (when t
 
 $id = $_GET['id'] ?? '';
 if ($id === '' && isset($_GET['slug']) && preg_match('/^(\d+)/', (string)$_GET['slug'], $m)) $id = $m[1];
-$game = $id !== '' ? find_game($id) : null;
+$game = $id !== '' ? find_public_game($id) : null; // hidden games: 404
 
 if (!$game) {
     http_response_code(404);
@@ -46,7 +47,7 @@ $authors = $game ? game_authors($game) : [];
 $nsfw = $game ? is_nsfw($game) : false;
 $status = $game['status'] ?? '';
 $statusLabel = status_label($status);
-$images = $game ? array_values(array_filter(array_merge([$game['thumbnail'] ?? ''], $game['screenshots'] ?? []))) : [];
+$images = $game ? game_images($game) : []; // pictures not on the server (yet): left out, or the placeholder
 // trailers / gameplay, shown after the pictures: YouTube (only loads from YouTube
 // when played) or a video file (plays in the page)
 $videos = [];
@@ -57,7 +58,7 @@ $description = $game ? trim((string)($game['fullDescription'] ?? $game['shortDes
 $short = $game ? trim((string)($game['shortDescription'] ?? '')) : '';
 $metaDesc = $short !== '' ? $short : mb_substr($description, 0, 155);
 $canonical = $game ? site_url() . game_path($game) : site_url() . '/games';
-$ogImage = ($game && !$nsfw && !empty($game['thumbnail'])) ? site_url() . $game['thumbnail'] : site_url() . '/og-image.png';
+$ogImage = ($game && !$nsfw && $images) ? site_url() . $images[0] : site_url() . '/og-image.png';
 $summary = $game ? community_summary((string)$game['id']) : ['likes' => 0, 'reviews' => 0, 'rating' => null];
 
 // category the breadcrumb points back to
@@ -96,7 +97,7 @@ if ($game) {
     foreach ($game['tags'] ?? [] as $t) if (is_array($t) && tag_type($t) === 'genre') $genres[] = $t['label'];
     $scored = [];
     foreach (all_games() as $g) {
-        if ((string)$g['id'] === (string)$game['id'] || (!$nsfw && is_nsfw($g))) continue;
+        if ((string)$g['id'] === (string)$game['id'] || game_hidden($g) || (!$nsfw && is_nsfw($g))) continue;
         $score = 0;
         foreach ($g['tags'] ?? [] as $t) if (is_array($t) && tag_type($t) === 'genre' && in_array($t['label'], $genres, true)) $score += 2;
         if (array_intersect(game_authors($g), $authors)) $score += 3;
@@ -259,7 +260,7 @@ if ($game) {
         'genre' => array_values(array_map(fn($t) => $t['label'], array_filter($game['tags'] ?? [], fn($t) => is_array($t) && tag_type($t) === 'genre'))),
         'author' => array_map(fn($a) => ['@type' => 'Person', 'name' => $a], $authors),
     ];
-    if (!$nsfw && !empty($game['thumbnail'])) $jsonLd['image'] = site_url() . $game['thumbnail'];
+    if (!$nsfw && $images) $jsonLd['image'] = site_url() . $images[0];
     if (!empty($game['releaseDate'])) $jsonLd['datePublished'] = $game['releaseDate'];
     if (!empty($game['platforms'])) $jsonLd['gamePlatform'] = array_values((array)$game['platforms']);
     if ($summary['reviews'] > 0 && $summary['rating'] !== null) {
@@ -465,34 +466,96 @@ if ($game) {
 <?php else: ?>
 <?php
     $entries = [];
-    if (!empty($game['url'])) $entries[] = ['label' => 'Source', 'url' => $game['url'], 'type' => 'source'];
-    foreach ($game['downloads'] ?? [] as $d) if (($d['url'] ?? '') !== ($game['url'] ?? '')) $entries[] = $d;
+    if (!empty($game['url'])) $entries[] = ['label' => 'Source', 'url' => $game['url'], 'type' => 'source', '_author' => true];
+    foreach ($game['downloads'] ?? [] as $d) if (($d['url'] ?? '') !== ($game['url'] ?? '') && empty($d['hidden'])) $entries[] = $d; // "hidden": only in the admin
     $order = ['source' => 0, 'web' => 1, 'download' => 2];
     foreach ($entries as &$e) $e['_type'] = classify_download($e);
     unset($e);
     usort($entries, fn($a, $b) => ($order[$a['_type']] ?? 3) <=> ($order[$b['_type']] ?? 3));
     $btnText = ['source' => 'Author Site', 'web' => 'Play', 'download' => 'Download'];
+    // one download (with its mirrors)
+    $row = function (array $d) use ($game, $btnText): string {
+        // "Play" buttons (browser / Flash games) count as plays, the rest as downloads
+        $isPlay = $d['_type'] === 'web' || preg_match('/^\s*play\b/i', (string)($d['buttonText'] ?? ''));
+        $track = $d['_type'] === 'source' ? '' : ' data-track="' . ($isPlay ? 'play' : 'download') . '" data-track-game="' . h((string)$game['id']) . '"';
+        // Flash games on flash.mare.by open in a player on this page
+        $embed = fn(string $url) => $isPlay && embeddable_play_url($url) ? ' data-embed' : '';
+        $out = '            <div class="download-row" data-version="' . h(mb_strtolower((string)($d['version'] ?? '') . ' ' . ($d['label'] ?? ''))) . '">' . "\n"
+            . '              <div class="download-row__btns">' . "\n"
+            . '                <a class="download-row__btn" href="' . h($d['url']) . '" target="_blank" rel="noopener noreferrer"' . $track . $embed((string)$d['url']) . '>' . h($d['buttonText'] ?? $btnText[$d['_type']]) . "</a>\n";
+        foreach ($d['mirrors'] ?? [] as $m) {
+            $out .= '                <a class="download-row__btn download-row__btn--mirror" href="' . h($m['url']) . '" target="_blank" rel="noopener noreferrer"' . $track . $embed((string)($m['url'] ?? '')) . '>' . h($m['label'] ?? 'Mirror') . "</a>\n";
+        }
+        $out .= "              </div>\n              <span class=\"download-row__info\">\n"
+            . '                <span class="download-row__label">' . h($d['label'] ?? '') . "</span>\n"
+            . (!empty($d['version']) ? '                <span class="download-row__version">' . h($d['version']) . "</span>\n" : '')
+            . "              </span>\n            </div>\n";
+        return $out;
+    };
+    // Per platform: a list to pick the version (newest first, chosen already) and
+    // that version's download buttons. A platform with one version shows them at once.
+    $author = $groups = [];
+    foreach ($entries as $d) {
+        if (!empty($d['_author'])) { $author[] = $d; continue; }
+        $groups[mb_strtolower(trim((string)($d['label'] ?? '')) ?: 'download')][] = $d;
+    }
+    $versionName = function (array $d): string {
+        $v = trim((string)($d['version'] ?? ''));
+        if ($v !== '') return $v;
+        return preg_match('#(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $m) ? 'Build ' . $m[1] : 'Download';
+    };
 ?>
-<?php foreach ($entries as $d): ?>
-            <div class="download-row">
-              <div class="download-row__btns">
+<?php foreach ($author as $d) echo $row($d); ?>
 <?php
-    // "Play" buttons (browser / Flash games) count as plays, the rest as downloads
-    $isPlay = $d['_type'] === 'web' || preg_match('/^\s*play\b/i', (string)($d['buttonText'] ?? ''));
-    $track = $d['_type'] === 'source' ? '' : ' data-track="' . ($isPlay ? 'play' : 'download') . '" data-track-game="' . h((string)$game['id']) . '"';
-    // Flash games on flash.mare.by open in a player on this page
-    $embed = fn(string $url) => $isPlay && embeddable_play_url($url) ? ' data-embed' : ''; ?>
-                <a class="download-row__btn" href="<?= h($d['url']) ?>" target="_blank" rel="noopener noreferrer"<?= $track ?><?= $embed((string)$d['url']) ?>><?= h($d['buttonText'] ?? $btnText[$d['_type']]) ?></a>
-<?php foreach ($d['mirrors'] ?? [] as $m): ?>
-                <a class="download-row__btn download-row__btn--mirror" href="<?= h($m['url']) ?>" target="_blank" rel="noopener noreferrer"<?= $track ?><?= $embed((string)($m['url'] ?? '')) ?>><?= h($m['label'] ?? 'Mirror') ?></a>
-<?php endforeach; ?>
-              </div>
-              <span class="download-row__info">
-                <span class="download-row__label"><?= h($d['label'] ?? '') ?></span>
-<?php if (!empty($d['version'])): ?>
-                <span class="download-row__version"><?= h($d['version']) ?></span>
+    // a platform with more than one version: a tip about trying another one
+    $severalVersions = false;
+    foreach ($groups as $list) {
+        $names = [];
+        foreach ($list as $d) $names[mb_strtolower($versionName($d))] = true;
+        if (count($names) > 1) { $severalVersions = true; break; }
+    }
+?>
+<?php if ($severalVersions): ?>
+            <p class="dl-tip">Doesn't a version work for you? Pick another one from the list and try that. The one with the most downloads usually works best.</p>
 <?php endif; ?>
-              </span>
+<?php foreach ($groups as $list):
+    // the versions, newest (the last one added) first; a Play and a Download of one version stay together
+    $versions = [];
+    foreach (array_reverse($list) as $d) {
+        $k = mb_strtolower($versionName($d));
+        $versions[$k] ??= ['name' => $versionName($d), 'rows' => []];
+        array_unshift($versions[$k]['rows'], $d);
+    }
+    $versions = array_values($versions);
+    $label = trim((string)($list[0]['label'] ?? '')) ?: 'Download';
+    // downloads in the archive per version (null: not known)
+    foreach ($versions as &$v) $v['count'] = archive_downloads($v['rows']);
+    unset($v);
+    ?>
+            <div class="dl-platform" data-dl-platform>
+              <div class="dl-platform__head">
+                <span class="dl-platform__name"><?= h($label) ?></span>
+                <span class="dl-platform__meta">
+<?php if (count($versions) === 1 && trim((string)($versions[0]['rows'][0]['version'] ?? '')) !== ''): ?>
+                  <span class="dl-platform__version"><?= h($versions[0]['name']) ?></span>
+<?php elseif (count($versions) > 1): ?>
+                  <span class="dl-platform__count"><?= count($versions) ?> versions</span>
+<?php endif; ?>
+                  <span class="dl-platform__downloads" data-dl-downloads title="Downloads of this version from the archive"<?= $versions[0]['count'] === null ? ' hidden' : '' ?>><?= DL_ICON ?> <b><?= $versions[0]['count'] !== null ? number_format($versions[0]['count']) : '' ?></b></span>
+                </span>
+              </div>
+<?php if (count($versions) > 1): ?>
+              <select class="dl-platform__select" data-dl-select aria-label="<?= h($label) ?> version">
+<?php foreach ($versions as $i => $v): ?>
+                <option value="<?= $i ?>" data-name="<?= h($v['name'] . ($i === 0 ? ' (newest)' : '')) ?>"><?= h($v['name']) ?><?= $i === 0 ? ' (newest)' : '' ?><?= $v['count'] !== null ? ' · ' . number_format($v['count']) . ' download' . ($v['count'] === 1 ? '' : 's') : '' ?></option>
+<?php endforeach; ?>
+              </select>
+<?php endif; ?>
+<?php foreach ($versions as $i => $v): ?>
+              <div class="dl-version-panel" data-dl-panel="<?= $i ?>" data-downloads="<?= $v['count'] !== null ? number_format($v['count']) : '' ?>"<?= $i > 0 ? ' hidden' : '' ?>>
+<?php foreach ($v['rows'] as $d) echo $row($d); ?>
+              </div>
+<?php endforeach; ?>
             </div>
 <?php endforeach; ?>
 <?php endif; ?>
@@ -591,7 +654,7 @@ if ($game) {
         <ul class="related">
 <?php foreach ($related as $g): ?>
           <li><a class="related__item" href="<?= h(game_path($g)) ?>">
-            <img src="<?= h($g['thumbnail'] ?? '') ?>" alt="" loading="lazy" />
+            <img src="<?= h(game_images($g)[0]) ?>" alt="" loading="lazy" />
             <span class="related__title"><?= h($g['title']) ?></span>
             <span class="related__meta"><?= h(implode(', ', game_authors($g))) ?></span>
           </a></li>

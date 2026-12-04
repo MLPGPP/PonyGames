@@ -9,14 +9,20 @@
  *
  *   SHEET_WEBHOOK_URL     the web app address (https://script.google.com/macros/s/…/exec)
  *   SHEET_WEBHOOK_SECRET  a long random password, the same as SECRET in the script
- *   SHEET_TAB             optional, the tab's name (default "site"); the script
- *                         only writes tabs in its own ALLOWED_TABS list
+ *   SHEET_TAB             optional, the tab with a full copy of the list (default
+ *                         "site", "off" for no copy); the script only rewrites
+ *                         tabs in its own ALLOWED_TABS list
+ *
+ * Besides that copy, every change is also sent to the team's own "source" tab
+ * (inc/sheet_source.php): only the changed values, only into cells that still
+ * held the old value, so that tab keeps its own layout and formulas.
  *
  * The sync runs after the page is sent (so saving doesn't wait for Google), and
  * the result is shown in /admin/games.php, with a "Sync now" button.
  */
 
 declare(strict_types=1);
+require_once __DIR__ . '/sheet_source.php';
 
 const SHEET_HEADER = [
     'id', 'title', 'page', 'made by', 'status', 'release date', 'added', 'engine', 'platforms',
@@ -27,6 +33,42 @@ const SHEET_HEADER = [
 function sheet_sync_enabled(): bool
 {
     return env('SHEET_WEBHOOK_URL') !== '' && env('SHEET_WEBHOOK_SECRET') !== '';
+}
+
+/** The tab with the full copy, or '' when that copy is off */
+function sheet_copy_tab(): string
+{
+    $t = env('SHEET_TAB', 'site');
+    return strtolower($t) === 'off' ? '' : $t;
+}
+
+/** POSTs to the sheet's script; returns its answer or throws. */
+function sheet_post(array $payload, int $timeout = 60): array
+{
+    if (!function_exists('curl_init')) throw new RuntimeException('PHP has no curl');
+    $body = json_encode(['secret' => env('SHEET_WEBHOOK_SECRET')] + $payload,
+        JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    $ch = curl_init(env('SHEET_WEBHOOK_URL'));
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_POSTFIELDS => $body,
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => true, // Apps Script answers with a redirect to the result
+        CURLOPT_MAXREDIRS => 5,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => $timeout,
+    ]);
+    $out = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    if ($out === false) throw new RuntimeException('could not reach Google: ' . $err);
+    $res = json_decode((string)$out, true);
+    if (!is_array($res)) throw new RuntimeException('unexpected answer from the script (HTTP ' . $code . '). Is it deployed as a web app with access for "Anyone"?');
+    if (empty($res['ok'])) throw new RuntimeException('the script said: ' . ($res['error'] ?? 'unknown error'));
+    if (isset($res['nextId']) && is_numeric($res['nextId'])) sheet_status_set(['next_id' => (int)$res['nextId']]);
+    return $res;
 }
 
 /**
@@ -94,11 +136,94 @@ function sheet_status_file(): string
     return backups_dir() . '/sheet-sync.json';
 }
 
-/** ['ok' => bool, 'at' => time, 'rows' => n, 'error' => '...'] of the last sync, or null */
+/**
+ * ['ok' => bool, 'at' => time, 'rows' => n, 'error' => '...'] of the last copy,
+ * 'push' => [ok, at, n, error] of the last changes sent to "source", and
+ * 'next_id' => the id the sheet gives the next new game. Null before the first sync.
+ */
 function sheet_sync_status(): ?array
 {
     $s = json_decode((string)@file_get_contents(sheet_status_file()), true);
     return is_array($s) ? $s : null;
+}
+
+function sheet_status_set(array $values): void
+{
+    $s = sheet_sync_status() ?? [];
+    @file_put_contents(sheet_status_file(), json_encode(array_merge($s, $values)));
+}
+
+/**
+ * The id the sheet's "source" tab gives the next new game (0 when not known),
+ * asked from the sheet once per request so a new game gets the same id there
+ * and here; when the sheet can't be reached, the last known one.
+ */
+function sheet_next_id(): int
+{
+    static $asked = null;
+    if (!sheet_sync_enabled()) return 0;
+    if ($asked === null) {
+        try {
+            $asked = (int)(sheet_post(['action' => 'nextId'], 15)['nextId'] ?? 0);
+        } catch (Throwable $e) {
+            error_log('sheet next id: ' . $e->getMessage());
+            $asked = 0;
+        }
+    }
+    return max($asked, (int)((sheet_sync_status() ?? [])['next_id'] ?? 0));
+}
+
+/**
+ * Adds every game of the "source" tab that isn't on the site yet (with the
+ * sheet's id), in one save. Returns ['added' => n, 'problems' => [...]].
+ */
+function sheet_import_missing(): array
+{
+    if (!sheet_sync_enabled()) throw new RuntimeException('SHEET_WEBHOOK_URL and SHEET_WEBHOOK_SECRET are not set in .env');
+    @set_time_limit(300);
+    $res = sheet_post(['action' => 'export'], 240);
+    $data = load_content('games');
+    [$games, $added, $problems, $linked] = src_add_missing((array)($data['games'] ?? []), (array)($res['games'] ?? []));
+    if ($added || $linked) {
+        $data['games'] = $games;
+        $GLOBALS['SKIP_SHEET_SYNC'] = true; // they come from the sheet: nothing to send back to "source"
+        save_content('games', $data, 'Sheet: added ' . count($added) . ' games that were only in the sheet'
+            . ($added ? ' (#' . implode(', #', array_slice($added, 0, 20)) . (count($added) > 20 ? '…' : '') . ')' : '')
+            . ($linked ? ', screenshots id for ' . $linked . ' games' : ''));
+    }
+    return ['added' => count($added), 'linked' => $linked, 'problems' => $problems];
+}
+
+/** Sends the changes queued by sheet_sync_later() to the "source" tab. */
+function sheet_push_now(): void
+{
+    $todo = sheet_push_queue();
+    if (!$todo['changes'] && !$todo['adds']) return;
+    $push = ['ok' => false, 'at' => time(), 'n' => count($todo['changes']) + count($todo['adds']), 'error' => ''];
+    try {
+        $res = sheet_post(['action' => 'changes'] + $todo, 90);
+        $problems = [];
+        foreach ((array)($res['results'] ?? []) as $r) {
+            if (!empty($r['error'])) $problems[] = '#' . ($r['id'] ?? '?') . ': ' . $r['error'];
+        }
+        $push['ok'] = !$problems;
+        $push['error'] = implode('; ', array_slice($problems, 0, 5));
+    } catch (Throwable $e) {
+        $push['error'] = $e->getMessage();
+    }
+    if (!$push['ok']) error_log('sheet source push: ' . $push['error']);
+    sheet_status_set(['push' => $push]);
+}
+
+/** The queued changes; with $add, adds to them. */
+function sheet_push_queue(?array $add = null): array
+{
+    static $q = ['changes' => [], 'adds' => []];
+    if ($add) {
+        $q['changes'] = array_merge($q['changes'], $add['changes']);
+        $q['adds'] = array_merge($q['adds'], $add['adds']);
+    }
+    return $q;
 }
 
 /** Sends the current games.json to the sheet. Returns the new status. */
@@ -107,54 +232,40 @@ function sheet_sync_now(): array
     $status = ['ok' => false, 'at' => time(), 'rows' => 0, 'error' => ''];
     try {
         if (!sheet_sync_enabled()) throw new RuntimeException('SHEET_WEBHOOK_URL and SHEET_WEBHOOK_SECRET are not set in .env');
-        if (!function_exists('curl_init')) throw new RuntimeException('PHP has no curl');
+        if (sheet_copy_tab() === '') throw new RuntimeException('the copy tab is off (SHEET_TAB=off in .env)');
         $data = load_content('games');
         $rows = sheet_rows((array)($data['games'] ?? []), $links);
-        $body = json_encode([
-            'secret' => env('SHEET_WEBHOOK_SECRET'),
-            'tab' => env('SHEET_TAB', 'site'),
+        $res = sheet_post([
+            'tab' => sheet_copy_tab(),
             'updated' => gmdate('Y-m-d H:i') . ' UTC',
             'header' => SHEET_HEADER,
             'rows' => $rows,
             'links' => $links,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
-        $ch = curl_init(env('SHEET_WEBHOOK_URL'));
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => $body,
-            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => true, // Apps Script answers with a redirect to the result
-            CURLOPT_MAXREDIRS => 5,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => 60,
         ]);
-        $out = curl_exec($ch);
-        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        $err = curl_error($ch);
-        curl_close($ch);
-        if ($out === false) throw new RuntimeException('could not reach Google: ' . $err);
-        $res = json_decode((string)$out, true);
-        if (!is_array($res)) throw new RuntimeException('unexpected answer from the script (HTTP ' . $code . '). Is it deployed as a web app with access for "Anyone"?');
-        if (empty($res['ok'])) throw new RuntimeException('the script said: ' . ($res['error'] ?? 'unknown error'));
         $status['ok'] = true;
         $status['rows'] = (int)($res['rows'] ?? count($rows));
     } catch (Throwable $e) {
         $status['error'] = $e->getMessage();
         error_log('sheet sync: ' . $e->getMessage());
     }
-    @file_put_contents(sheet_status_file(), json_encode($status));
+    sheet_status_set($status);
     return $status;
 }
 
 /**
- * Called by save_content() for games.json: syncs once, at the end of the
- * request, after the answer went to the browser.
+ * Called by save_content() for games.json with the games before and after:
+ * at the end of the request, after the answer went to the browser, the changes
+ * go to "source" and the copy tab is rewritten (once per request).
  */
-function sheet_sync_later(): void
+function sheet_sync_later(array $before = [], array $after = [], bool $push = true): void
 {
     static $queued = false;
-    if ($queued || !sheet_sync_enabled()) return;
+    if (!sheet_sync_enabled()) return;
+    if ($push) sheet_push_queue(source_changes($before, $after));
+    if ($queued) return;
     $queued = true;
-    after_response('sheet_sync_now', 90); // inc/bootstrap.php: doesn't hold up the next page
+    after_response(function () {
+        sheet_push_now();
+        if (sheet_copy_tab() !== '') sheet_sync_now();
+    }, 150); // inc/bootstrap.php: doesn't hold up the next page
 }

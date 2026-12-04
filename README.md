@@ -517,23 +517,205 @@ was sent, so Discord never slows down the site. To make a webhook: channel
 settings → Integrations → Webhooks → New Webhook → Copy Webhook URL. Keep the
 URL private: anyone who has it can post in that channel.
 
-## Google Sheet tab
+## Uploading builds (file server)
 
-After every change to `games.json` (admin saves, accepted submissions,
-rollbacks) the site copies the whole game list to one tab of the Google
-Sheet, one row per game (`inc/sheet_sync.php`). It goes through a small
-Apps Script in the sheet (`tools/google-sheet-sync.gs`) that only ever writes
-the tabs in its `ALLOWED_TABS` list (default `site`); the other tabs are
-never touched, and edits made in the `site` tab are overwritten by the next
-update. The sync runs after the page is sent, so saving doesn't wait for it.
-`/admin/` → Games shows when it last ran and has a "Sync now" button.
+In `/admin/` → Games, every download row can **upload a build** to the
+archive's file server (FileBrowser Quantum, e.g. disk.mare.of.by) through its
+API (`inc/filebrowser.php`, `admin/builds.php`):
+
+- The build gets the **next free build id** (one more than the highest folder
+  in the builds folder, the trash, and every archive link on the site; an id
+  is never given out twice) and its own folder `<id>/` in the builds folder.
+- The browser sends the file in pieces (≤ 32 MB, below PHP's `post_max_size`
+  and nginx's `client_max_body_size`); each piece goes straight on to the
+  file server, so nothing big is kept on the web server and Cloudflare's
+  100 MB limit doesn't matter. A failed piece is tried again.
+- Then the file server works out the **MD5**, and the hash file
+  `.<id>.in.hash` is written in the format of MLPGPPTools
+  (`Memory Leak Slopity Check! 67 /)` / `MD5 <MD5>`).
+- **Checked:** while uploading, the browser works out the MD5 of the file on
+  your computer; at the end it must match the MD5 the file server works out of
+  what arrived. If not, the upload is thrown away (a replaced build keeps its
+  old file) and you're asked to upload again; no hash file is written then.
+  A new file for an existing build goes in under a hidden name
+  (`.uploading-…`) and only takes the old file's place once it's checked.
+- **Flash:** an uploaded `.swf` is also copied to the Flash folder (the one
+  flash.mare.by plays from) as `<id>/game.swf`, and
+  a "Play" row (flash.mare.by/g?id=<id>) is added under it in the form.
+  Replacing the build replaces game.swf; removing/restoring/deleting the build
+  does the same with its Flash copy (`_removed` in the Flash folder). The
+  Flash folder is its own source in FileBrowser for the same user; one called
+  "f" or "flash" is found by itself, otherwise set `FILEBROWSER_FLASH_SOURCE`.
+- **Uploading in a row that already has a build id** replaces that build's
+  file: same id and folder, the old file is deleted once the new one is
+  complete, and the hash file and MD5 are updated. For a new version with its
+  own id, add a row first. Only "Remove build" retires a build and its id.
+- The row gets the build id (games.mare.by link + mirrors) and the MD5; on
+  saving, the sheet gets archive build id, version, platform and Build Hash.
+- **Hidden** (per row): the download stays in games.json and the archive but
+  isn't shown on the site (still in the public games.json file).
+- **Remove build** (owner/admins): its folder goes to the trash `/_removed/<id>/`,
+  its downloads leave the site, its row in the sheet becomes "Build Broken".
+  **Restore** (under "Removed builds") puts it all back. Deleted for good from
+  the trash, a build that never had a download (a test) is forgotten: its row
+  in the sheet is deleted and its id can be used again.
+- **Taking a download row out** (the row's "remove", then save) deletes its
+  row in the sheet (matched by archive build id); the game's last row stays,
+  with only its build cells emptied. The file stays on the file server.
+- Uploads and removals are posted in the submissions Discord channel.
+
+**Admin → Archive** (`admin/archive.php`, `inc/archive_files.php`):
+
+- *Builds:* every build folder on the file server (from
+  `https://games.mare.by/files`, kept 10 minutes) next to what the site has,
+  with the game, file, size, MD5 and download count. Problems are counted at
+  the top and can be filtered: on the file server but not on the site; a
+  download on the site whose folder is missing; no MD5; no hash file; MD5s
+  that differ between downloads of one build; a hash file whose MD5 isn't the
+  site's; hash file not checked yet.
+- *Flash builds:* builds with a `.swf` and what's in the Flash folder, with a
+  ▶ Flash link (flash.mare.by/g?id=<id>). "Not on Flash": a .swf build without
+  `<id>/game.swf` in the Flash folder ("Copy to Flash" per build, or "Copy them
+  to Flash" for all); "Only on Flash": in the Flash folder without a build folder.
+- *Check the hash files:* games.mare.by/files doesn't list hidden files, so the
+  `.<id>.in.hash` files are read through FileBrowser (remembered in
+  archive-hashes.json). A build without hash file gets one (the file server
+  works out the MD5 of its main file, game.exe or the first file); downloads
+  without MD5 get the hash file's (and so the sheet's Build Hash). An MD5 on
+  the site that differs is left alone and shown as "Hash file differs". Runs
+  in batches until done; failures are listed.
+- *Check:* live from the web server: PHP limits (and the upload piece size),
+  the `.env` settings, games.mare.by `/health`, `/files` and `/count/all`,
+  the builds and trash folders on the file server, the next build id and the
+  Google Sheet script, each with its time. Two buttons test uploading: one
+  sends a whole upload piece to this server (shows if Cloudflare, nginx's
+  `client_max_body_size` or PHP's `post_max_size` stop it), the other
+  (owner/admins) writes a 200 KB test file in 2 pieces in the trash folder,
+  checks its MD5, writes a hash file and deletes it again.
+- *Trash:* the folders in `/_removed` with the game they came from: Restore,
+  Put back (a folder no game knows), Delete for good (owner/admins). Removed
+  builds are deleted for good after `ARCHIVE_TRASH_DAYS` days (default 30,
+  0 = never), checked when the trash page opens; the game keeps a note
+  ("deleted for good"), so the id is never given out again.
+
+`.env`:
+
+    FILEBROWSER_URL=https://disk.mare.of.by
+    FILEBROWSER_TOKEN=…            # API token of a FileBrowser user that may only use the builds folder
+    FILEBROWSER_SOURCE=g           # optional, the source with the builds; empty = "g" (or "home")
+    FILEBROWSER_BUILDS_PATH=/      # optional, the folder with the numbered build folders within the source (/ = the source itself)
+    FILEBROWSER_TRASH_PATH=/_removed  # optional
+    FILEBROWSER_FLASH_SOURCE=      # the FileBrowser source of the Flash folder; empty = the source "f" or "flash", off = none
+    FILEBROWSER_FLASH_PATH=/       # optional, the folder within that source
+    ARCHIVE_FILES_URL=https://games.mare.by/files  # optional, the list of builds
+    ARCHIVE_TRASH_DAYS=30          # optional, days in the trash before deleting for good (0 = never)
+
+## Download counts per version
+
+On a game page (and in the game popup) every platform shows how often the
+chosen version was downloaded from the archive. `inc/archive_counts.php` gets
+all counts from the archive's API (`https://games.mare.by/count/all`) at most
+once an hour, after a page has been sent, and keeps them in
+`archive-counts.json` next to the community database. A Flash "Play" and the
+download of the same build count once. The popup asks `api/archive-counts.php`.
+`ARCHIVE_COUNTS_URL=off` in `.env` turns it off.
+
+## Google Sheet
+
+The team's game list in the Google Sheet and the site keep each other up to
+date, through a small Apps Script in the sheet (`tools/google-sheet-sync.gs`)
+and `inc/sheet_sync.php` / `inc/sheet_source.php` / `api/sheet-sync.php`.
+
+**The `source` tab, both ways.** Its layout stays as it is: one row per build
+(a version for one platform), the id formula in column A, the link and mirror
+formulas. The site's game id is that same id.
+
+- *Sheet → site:* after an edit in `source`, the script's edit trigger sends
+  all rows of that game to `api/sheet-sync.php`, which takes over the edited
+  columns: name, status (the best of its builds: released, then beta/demo,
+  then concept/storepage, then discontinued/cancelled), engine, source link,
+  age restriction (NSFW tag), short description, genre or tags, creator(s),
+  release date, characters, playtime and added (the oldest of its builds).
+  An edit in a build column (version, platform, archive build id, type,
+  telegram) rebuilds the game's archive downloads from its rows of type
+  Game / Game Source (games.mare.by with the mirrors, plus "Play" for Flash);
+  downloads added on the site stay. A new name becomes a new game with the
+  sheet's id, and a name changed in one row is changed in all rows of that
+  game (so it keeps its id). Deleting rows deletes nothing.
+  It's saved like an admin save (backup, Recent changes with roll back,
+  notifications for bookmarks; "who" shows "Google Sheet"). When the site
+  refuses an edit (an unknown status, a date like "next year", a name that
+  doesn't match the id) the cell gets a note starting with "Pony Games:".
+- *Per build, put together by the site* (`src_aggregate`, on every sync):
+  status = the best build status (released, then discontinued/cancelled,
+  then beta, demo, storepage, concept); date added = of the newest build;
+  release date = of the oldest released build, else of the oldest build;
+  engine = every engine it used, oldest first ("Unity, Godot"; the engine
+  filter knows both); playtime = the longest; made by = everyone in any
+  build; platforms = of its builds with an archive build id.
+- *Game info* (`SHARED_COLUMNS`: age restriction, screenshots, genre or tags,
+  characters, developed for jam): edited in one row, copied to all rows.
+- *Empty cells:* on every sync, an empty ("?" or blank) cell in
+  `FILL_COLUMNS` (game info plus engine, playtime, creator(s), description)
+  gets the value of the game's newest build that has one.
+- *Menu "Pony Games" → "List games with different descriptions"* (in the
+  sheet, after reloading it) writes the tab `different descriptions` from the
+  current `source`: every game whose builds have more than one description,
+  one line per description with its versions and rows (a link to the row).
+- *Description:* two spaces in the sheet are a new line on the site (and the
+  other way round). The cards' short text is always the first 50 characters
+  of the description (no separate field any more).
+- *Site → sheet:* after a change on the site, only the changed values go to
+  `source`: game info into all rows of the game; status, engine, release
+  date and playtime only into empty cells (the site has them from all builds
+  together); the rest only into cells that still held the old value (or
+  `?`/empty), so builds that differ on purpose keep their value. Tags,
+  creators and characters are added/removed one by one. Formula cells are
+  never written. A game added on the site gets a new row below the last game
+  (the site first asks the sheet which id that row will get).
+- *Downloads / build ids:* a download row in the admin has a "Build id"
+  field (the sheet's "archive build id"); filled in, it makes the
+  games.mare.by link and the mirrors. A changed version, platform or build id
+  goes into the sheet row with that build id; a new build into a row of the
+  game without a build id and the same version, or else a new row at the
+  bottom with the game's info copied. Removing a download on the site
+  leaves its row in the sheet.
+- *Screenshots id = picture folder:* the sheet's "screenshots id" is the
+  game's folder `s/<id>/` on the site. Changed in the sheet, the game takes
+  the pictures in that folder (0 = cover, then 1, 2, 3…; refused when the
+  folder belongs to another game). Pictures uploaded on the site go into
+  that folder, and a game that gets a new folder on the site gets that number
+  in the sheet. "Add them to the site" also gives games on the site without
+  a folder their screenshots id from the sheet.
+- The ids come from the order of the names in `source`: a new name in a row
+  above other games moves their ids. The site then refuses
+  edits for the moved games (their name won't match), so add new games at
+  the bottom. A game added on the site gets the next free id of the sheet.
+- *Everything in the sheet on the site:* `/admin/` → Games → "Add them to the
+  site" adds every name of `source` that isn't on the site yet, with its id.
+  Run it once; after that new names come over by themselves. Games that come
+  from the sheet this way start **hidden, to check** (`"hidden": true` in
+  games.json): not on the games pages, the sitemap or their own page (404),
+  only in the admin. A game's **Visibility** (in its form, or for many at
+  once with the boxes in the list: "Put on the site", "Archive only",
+  "Hidden, to check") can also be **archive only** (`"archived": true` as
+  well): it stays in games.json and the sheet but never shows on the site.
+  The list's filter has all three, with counts.
+
+**The `site` tab** (optional) is a read-only copy of the site's whole list,
+one row per game, rewritten after every change; "Sync now" in `/admin/` →
+Games rewrites it. Set `SHEET_TAB=off` to not make it.
+
+`/admin/` → Games shows when the last change went to `source` (or why not).
+If Cloudflare blocks Google's requests (Bot Fight Mode), allow
+`/api/sheet-sync.php`.
 
 Setup: follow the steps at the top of `tools/google-sheet-sync.gs`, then add
 to `.env`:
 
     SHEET_WEBHOOK_URL=https://script.google.com/macros/s/…/exec
     SHEET_WEBHOOK_SECRET=the same long random password as SECRET in the script
-    SHEET_TAB=site             # optional
+    SHEET_TAB=site             # optional; "off" for no copy tab
 
 Without these two settings nothing is sent. PHP needs the curl extension.
 

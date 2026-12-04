@@ -29,6 +29,8 @@ function shot_folder_users(array $games): array
         foreach (array_merge([(string)($g['thumbnail'] ?? '')], (array)($g['screenshots'] ?? [])) as $p) {
             if ($parts = shot_parts((string)$p)) $users[$parts[0]][(string)$g['id']] = true;
         }
+        // the folder the sheet gave it ("screenshots id"), also before it has pictures
+        if (preg_match('/^\d+$/', (string)($g['screenshotsId'] ?? ''))) $users[(string)$g['screenshotsId']][(string)$g['id']] = true;
     }
     // ids as strings (PHP turns numeric array keys into ints)
     return array_map(fn($ids) => array_map('strval', array_keys($ids)), $users);
@@ -54,6 +56,9 @@ function shot_target_folder(array $g, array $users): string
     foreach (game_shots($g) as $p) if ($parts = shot_parts($p)) { $own = $parts[0]; break; }
     $isMine = fn($n) => !isset($users[$n]) || $users[$n] === [(string)$g['id']];
     if ($own !== null && $isMine($own)) return $own;
+    // the folder the sheet has for it ("screenshots id")
+    $sid = (string)($g['screenshotsId'] ?? '');
+    if (preg_match('/^\d+$/', $sid) && $isMine($sid)) return $sid;
     $id = (string)(int)$g['id'];
     if ($isMine($id) && !is_dir(ROOT . '/s/' . $id)) return $id;
     $n = max(array_merge([0], array_map('intval', array_keys($users)))) + 1;

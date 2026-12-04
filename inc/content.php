@@ -25,6 +25,33 @@ const CONTENT_FILES = [
 ];
 const BACKUPS_KEPT = 3; // how many saves per file can be rolled back
 const GAME_STATUSES = ['Released', 'In Development', 'Upcoming', 'Cancelled'];
+
+const GAME_SHORT_MAX = 160;
+
+/**
+ * The short text on game cards: the short description when one is written,
+ * otherwise made from the description (its first 50 characters).
+ */
+function game_short_description(string $full, string $short = ''): string
+{
+    $short = trim(preg_replace('/\s+/u', ' ', $short));
+    if ($short !== '') return mb_substr($short, 0, GAME_SHORT_MAX);
+    $full = trim(preg_replace('/\s+/u', ' ', $full));
+    return mb_strlen($full) > 50 ? rtrim(mb_substr($full, 0, 50)) . '...' : $full;
+}
+
+/** The short description someone wrote for this game ('' when it's the one made from the description) */
+function game_own_short_description(array $g): string
+{
+    $s = trim((string)($g['shortDescription'] ?? ''));
+    if ($s === '') return '';
+    // made from the description (now or by an older version): its start, cut off with "..."
+    $norm = fn($x) => trim(preg_replace('/\s+/u', ' ', $x));
+    $start = $norm(preg_replace('/(\.\.\.|…)$/u', '', $s));
+    $full = $norm((string)($g['fullDescription'] ?? ''));
+    if ($start === '' || ($full !== '' && str_starts_with($full, $start))) return '';
+    return $s;
+}
 const GAME_TAG_TYPES = ['Genre', 'Other', 'warning', 'Black Tags'];
 
 function content_path(string $which): string
@@ -88,7 +115,7 @@ function save_content(string $which, array $data, string $what, array $shots = [
             @unlink($tmp);
             throw new RuntimeException('could not write ' . CONTENT_FILES[$which]['file']);
         }
-        $who = function_exists('admin_who') ? admin_who() : '';
+        $who = $GLOBALS['CONTENT_WHO'] ?? (function_exists('admin_who') ? admin_who() : ''); // api/sheet-sync.php: "Google Sheet"
         db()->prepare('INSERT INTO content_log (file, what, created_at, backup, who, shots) VALUES (?, ?, ?, ?, ?, ?)')
             ->execute([$which, mb_substr($what, 0, 300), time(), $backup, $who, $shots ? json_encode(array_values($shots)) : '']);
         $logId = (int)db()->lastInsertId();
@@ -107,7 +134,8 @@ function save_content(string $which, array $data, string $what, array $shots = [
             if (!$known->fetchColumn()) @unlink($f);
         }
         if ($which === 'games') {
-            sheet_sync_later(); // copy to the Google Sheet tab (inc/sheet_sync.php)
+            // to the Google Sheet (inc/sheet_sync.php); a change that came from the sheet isn't sent back to it
+            sheet_sync_later((array)(json_decode($before, true)['games'] ?? []), (array)($data['games'] ?? []), empty($GLOBALS['SKIP_SHEET_SYNC']));
             // tell members about changes to games they bookmarked (inc/notify.php)
             notify_game_updates((array)(json_decode($before, true)['games'] ?? []), (array)($data['games'] ?? []));
         }
@@ -227,7 +255,8 @@ function next_game_id(array $games): int
 {
     $max = -1;
     foreach ($games as $g) $max = max($max, (int)$g['id']);
-    return $max + 1;
+    // the sheet's "source" tab numbers games by itself: take the id it will give this one (inc/sheet_sync.php)
+    return max($max + 1, sheet_next_id());
 }
 
 /** Builds a games.json entry from the admin game form. Unknown keys of $old are kept. */
@@ -240,11 +269,7 @@ function game_from_post(array $p, array $old): array
     // pictures come from the screenshot editor (see admin/games.php); keep them when the fields aren't sent
     $g['thumbnail'] = array_key_exists('thumbnail', $p) ? $t('thumbnail') : (string)($old['thumbnail'] ?? '');
     $g['fullDescription'] = $t('fullDescription');
-    $short = $t('shortDescription');
-    if ($short === '' && $g['fullDescription'] !== '') {
-        $short = mb_strlen($g['fullDescription']) > 50 ? rtrim(mb_substr($g['fullDescription'], 0, 50)) . '...' : $g['fullDescription'];
-    }
-    $g['shortDescription'] = $short;
+    $g['shortDescription'] = game_short_description($g['fullDescription'], $t('shortDescription'));
 
     $tags = [];
     foreach ((array)($p['tag_label'] ?? []) as $i => $label) {
@@ -263,10 +288,26 @@ function game_from_post(array $p, array $old): array
     $g['url'] = $t('url');
     $g['releaseDate'] = $t('releaseDate');
     $g['dateAdded'] = $t('dateAdded') ?: date('Y-m-d');
+    if (isset(GAME_VISIBILITY[(string)($p['visibility'] ?? '')])) {
+        // the admin's "Visibility": on the site, hidden to check, or archive only
+        $g = set_game_visibility($g, (string)$p['visibility']);
+    }
 
     $downloads = [];
     foreach ((array)($p['dl_url'] ?? []) as $i => $url) {
         $url = trim((string)$url);
+        // an archive build id (the sheet's "archive build id"): the link and its mirrors follow from it
+        $build = trim((string)($p['dl_build'][$i] ?? ''));
+        $oldMirrors = lines((string)($p['dl_mirrors'][$i] ?? ''));
+        if (preg_match('/^\d+$/', $build)) {
+            if (preg_match('#^https?://flash\.mare\.by/g\?id=\d*$#', $url)) $url = 'https://flash.mare.by/g?id=' . $build;
+            else {
+                $url = 'https://games.mare.by/' . $build;
+                $keep = array_values(array_filter($oldMirrors, fn($l) => !preg_match('#mlpgames\.mariusdavid\.fr|mlpgames\.cloppad\.com#', $l)));
+                $p['dl_mirrors'][$i] = implode("\n", array_merge(['Scrogne | https://mlpgames.mariusdavid.fr/' . $build], $keep,
+                    ['Autumn | https://mlpgames.cloppad.com/' . $build]));
+            }
+        }
         if ($url === '') continue;
         $d = ['label' => trim((string)($p['dl_label'][$i] ?? ''))];
         if (($v = trim((string)($p['dl_version'][$i] ?? ''))) !== '') $d['version'] = $v;
@@ -280,6 +321,9 @@ function game_from_post(array $p, array $old): array
             $mirrors[] = ['url' => $b, 'label' => $a];
         }
         if ($mirrors) $d['mirrors'] = $mirrors;
+        // the MD5 of an uploaded build (the sheet's "Build Hash"), and "hidden": kept, but not on the site
+        if (preg_match('/^[0-9a-f]{32}$/i', $md5 = trim((string)($p['dl_md5'][$i] ?? '')))) $d['md5'] = strtoupper($md5);
+        if (($p['dl_show'][$i] ?? '') === 'hidden') $d['hidden'] = true;
         $downloads[] = $d;
     }
     $g['downloads'] = $downloads ?: null;

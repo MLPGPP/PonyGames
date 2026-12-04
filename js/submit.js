@@ -136,7 +136,6 @@
     setChecks("tags", tagsOf(g, "other"));
     setChecks("warnings", tagsOf(g, "warning"));
     setChecks("characters", (g.characters || []).filter((c) => c !== "Unknown"));
-    form.elements.shortDescription.value = g.shortDescription || "";
     form.elements.fullDescription.value = g.fullDescription || "";
     if (form.elements.videos) form.elements.videos.value = (g.videos || []).join("\n");
     rowsEl.innerHTML = "";
@@ -244,7 +243,7 @@
       return fail("Please write the release date like 2014, 2014-05 or 2014-05-21.", "releaseDate");
     }
     if (mode === "new") {
-      if (!f.fullDescription.value.trim() && !f.shortDescription.value.trim()) return fail("Please tell us a bit about the game.", "fullDescription");
+      if (!f.fullDescription.value.trim() && !(f.shortDescription?.value || "").trim()) return fail("Please tell us a bit about the game.", "fullDescription");
       if (f.status.value !== "Upcoming" && !hasLink) return fail("Please add at least one link where the game can be found.", "links");
     }
     const bad = Array.from(form.querySelectorAll("[name='link_url[]']")).find((i) => i.value.trim() && !/^https?:\/\/\S+\.\S+$/i.test(i.value.trim()));

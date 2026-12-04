@@ -85,7 +85,7 @@ try {
         exit;
     }
 
-    $game = is_array($in) ? find_game((string)($in['game'] ?? '')) : null;
+    $game = is_array($in) ? find_public_game((string)($in['game'] ?? '')) : null;
     if (!$game || !in_array($kind, ['download', 'play'], true)) {
         http_response_code(400);
         exit;

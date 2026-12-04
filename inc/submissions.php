@@ -136,7 +136,7 @@ function game_form_values(array $g): array
     $links = [];
     if (!empty($g['url'])) $links[] = ['type' => 'page', 'label' => '', 'url' => $g['url']];
     foreach ((array)($g['downloads'] ?? []) as $d) {
-        if (empty($d['url']) || $d['url'] === ($g['url'] ?? '')) continue;
+        if (empty($d['url']) || $d['url'] === ($g['url'] ?? '') || !empty($d['hidden'])) continue; // hidden: not shown to visitors
         $kind = classify_download($d);
         // in games.json "source" means the author's site; source code is a download labelled so
         $isCode = (bool)preg_match('/source\s*code/i', ($d['label'] ?? '') . ' ' . ($d['buttonText'] ?? ''));
@@ -158,7 +158,7 @@ function game_form_values(array $g): array
         'tags' => $tags['tags'],
         'warnings' => $tags['warnings'],
         'characters' => array_values(array_diff((array)($g['characters'] ?? []), ['Unknown'])),
-        'shortDescription' => (string)($g['shortDescription'] ?? ''),
+        'shortDescription' => game_own_short_description($g),
         'fullDescription' => (string)($g['fullDescription'] ?? ''),
         'links' => $links,
         'videos' => array_values(array_filter((array)($g['videos'] ?? []), fn($x) => is_string($x) && video_entry($x) !== null)),
@@ -249,12 +249,11 @@ function build_game_json(array $v, ?array $base = null, ?int $newId = null, arra
     if ($set('platforms')) $g['platforms'] = $v['platforms'];
     if ($set('characters')) $g['characters'] = $v['characters'] ?: ['Unknown'];
     if ($set('fullDescription')) $g['fullDescription'] = $v['fullDescription'];
-    if ($set('shortDescription') || $set('fullDescription')) {
-        $short = $v['shortDescription'] ?? $g['shortDescription'];
-        if ($short === '' && $g['fullDescription'] !== '') {
-            $short = mb_strlen($g['fullDescription']) > 50 ? rtrim(mb_substr($g['fullDescription'], 0, 50)) . '...' : $g['fullDescription'];
-        }
-        $g['shortDescription'] = $short;
+    // a short description without description: it is the description too
+    if ($set('shortDescription') && trim((string)$g['fullDescription']) === '') $g['fullDescription'] = (string)$v['shortDescription'];
+    if ($set('shortDescription') || $set('fullDescription') || ($g['shortDescription'] ?? '') === '') {
+        $own = $set('shortDescription') ? (string)$v['shortDescription'] : game_own_short_description($g);
+        $g['shortDescription'] = game_short_description((string)$g['fullDescription'], $own);
     }
     if ($set('genres') || $set('tags') || $set('warnings')) {
         $old = $g['tags'] ?? [];
@@ -287,13 +286,17 @@ function build_game_json(array $v, ?array $base = null, ?int $newId = null, arra
                 $socials[] = array_filter(['url' => $l['url'], 'label' => $l['label']], fn($x) => $x !== '');
             }
         }
-        // keep mirrors the moderators added to downloads that are still there
+        // keep mirrors (and the MD5) the moderators added to downloads that are still there
         foreach ((array)($g['downloads'] ?? []) as $old) {
             foreach ($downloads as &$d) {
-                if ($d['url'] === ($old['url'] ?? null) && !empty($old['mirrors'])) $d['mirrors'] = $old['mirrors'];
+                if ($d['url'] !== ($old['url'] ?? null)) continue;
+                if (!empty($old['mirrors'])) $d['mirrors'] = $old['mirrors'];
+                if (!empty($old['md5'])) $d['md5'] = $old['md5'];
             }
             unset($d);
         }
+        // hidden downloads weren't in the visitor's form: they stay
+        foreach ((array)($g['downloads'] ?? []) as $old) if (!empty($old['hidden'])) $downloads[] = $old;
         $g['url'] = $url !== '' ? $url : ($downloads[0]['url'] ?? ($g['url'] ?? ''));
         $g['downloads'] = $downloads ?: null;
         if ($socials) $g['socials'] = $socials; else unset($g['socials']);

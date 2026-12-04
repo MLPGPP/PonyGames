@@ -80,8 +80,8 @@ td.thumb img { width: 64px; aspect-ratio: 16 / 10; object-fit: cover; border-rad
 .editor label.inline input { width: 200px; }
 .rows { display: flex; flex-direction: column; gap: .5rem; margin-bottom: .6rem; }
 .rowline { display: grid; grid-template-columns: minmax(0, 1fr) 150px auto; gap: .5rem; align-items: center; }
-.dlrow { display: grid; grid-template-columns: 1.1fr .7fr 2fr 1fr 120px; gap: .4rem; padding: .6rem; border: 1px solid #e6e0f0; border-radius: 8px; background: #fbfaff; }
-.dlrow textarea { grid-column: 1 / 5; }
+.dlrow { display: grid; grid-template-columns: 1.1fr .7fr .55fr 2fr 1fr 120px; gap: .4rem; padding: .6rem; border: 1px solid #e6e0f0; border-radius: 8px; background: #fbfaff; }
+.dlrow textarea { grid-column: 1 / 6; }
 .dlrow [data-remove-row] { align-self: start; }
 .small-shots { margin: .25rem 0 .8rem; }
 .small-shots figure { width: 150px; }
@@ -94,7 +94,7 @@ details.panel[open] summary { margin-bottom: .8rem; }
   .grid2 { grid-template-columns: minmax(0, 1fr); }
   .dlrow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .dlrow textarea { grid-column: 1 / -1; }
-  table.list th:nth-child(4), table.list td:nth-child(4), table.list th:nth-child(6), table.list td:nth-child(6) { display: none; }
+  table.list th:nth-child(5), table.list td:nth-child(5), table.list th:nth-child(7), table.list td:nth-child(7) { display: none; }
 }
 
 /* recent changes with rollback buttons */
@@ -678,3 +678,41 @@ td.nowrap { white-space: nowrap; }
 .mail-bar > span { display: block; height: 100%; background: #2ecc71; border-radius: 99px; }
 .mail-bar > span.full { background: #e94560; }
 .mail-hours td:last-child { width: 30%; }
+
+/* games list: change the visibility of several games at once */
+.bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; margin: .6rem 0; }
+table.list td.pick { width: 1.5rem; }
+.visibility-note { margin: -.3rem 0 0; font-size: .85rem; }
+
+/* download rows: uploading / hiding / removing builds */
+.dlrow__build { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
+.dlrow__build select { width: auto; }
+.dlrow__status { font-size: .85rem; overflow-wrap: anywhere; }
+button.danger { border-color: #c0392b; color: #ff8a80; }
+.removed-builds { margin: .8rem 0; padding: .6rem .8rem; border: 1px dashed var(--border, #444); border-radius: 8px; }
+.removed-builds h4 { margin: 0 0 .4rem; }
+.removed-builds p { margin: .3rem 0; }
+
+/* archive page */
+.archive .tabs { display: flex; gap: .4rem; margin: 0 0 1rem; }
+.archive .tabs a { padding: .35rem .9rem; border-radius: 999px; text-decoration: none; color: inherit; border: 1px solid var(--a-line, #ccc); }
+.archive .tabs a.on { background: #2b1f45; color: #fff; border-color: #2b1f45; }
+.archive-problems { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
+.archive-problem { padding: .45rem .8rem; border-radius: 10px; border: 1px solid var(--a-line, #ccc); text-decoration: none; color: inherit; opacity: .65; }
+.archive-problem.has { opacity: 1; border-color: #e0a100; }
+.archive-problem.on { outline: 2px solid #2b1f45; }
+.archive-md5 { margin: .8rem 0; padding: .7rem .9rem; border: 1px dashed var(--a-line, #ccc); border-radius: 10px; }
+.archive-md5 p { margin: 0 0 .5rem; }
+.archive-list td.mono, .archive-list .mono { font-family: ui-monospace, monospace; font-size: .8rem; white-space: nowrap; }
+.archive-list .md5 { display: block; cursor: copy; }
+.archive-list .md5.copied::after { content: " ✓"; color: var(--ok, #6c6); }
+.archive-list td.actions { white-space: nowrap; }
+.archive-list td.problems { width: 1%; min-width: 9.5rem; }
+.archive-list td.problems .tag { display: inline-block; white-space: nowrap; margin: .12rem .25rem .12rem 0; }
+.archive-list td:nth-child(3) { overflow-wrap: anywhere; }
+.archive-check td.state { font-weight: 800; width: 1.5rem; text-align: center; }
+.archive-check tr.is-ok td.state, .check-steps .is-ok { color: #2e9e5b; }
+.archive-check tr.is-warn td.state { color: #e0a100; }
+.archive-check tr.is-bad td.state, .check-steps .is-bad { color: #e0533d; }
+.archive-check td { overflow-wrap: anywhere; }
+.check-steps { margin: .4rem 0 0; padding-left: 1.2rem; }

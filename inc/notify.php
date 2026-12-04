@@ -39,7 +39,7 @@ function game_update_summary(array $old, array $new): array
     $dlKey = fn($d) => is_array($d) ? trim(($d['label'] ?? '') . ' ' . ($d['version'] ?? '')) . '|' . ($d['url'] ?? '') : '';
     $oldDl = array_map($dlKey, (array)($old['downloads'] ?? []));
     foreach ((array)($new['downloads'] ?? []) as $d) {
-        if (!is_array($d) || in_array($dlKey($d), $oldDl, true)) continue;
+        if (!is_array($d) || !empty($d['hidden']) || in_array($dlKey($d), $oldDl, true)) continue;
         $name = trim(($d['label'] ?? '') . ' ' . ($d['version'] ?? ''));
         $out[] = 'New download' . ($name !== '' ? ': ' . $name : '');
     }

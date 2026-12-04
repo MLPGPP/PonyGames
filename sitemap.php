@@ -11,6 +11,7 @@ foreach (['/', '/games', '/upcoming', '/resources', '/requests', '/bounties', '/
     echo '  <url><loc>', h($base . $p), "</loc></url>\n";
 }
 foreach (all_games() as $g) {
+    if (game_hidden($g)) continue;
     $mod = !empty($g['dateAdded']) && ($ts = strtotime($g['dateAdded'])) ? '<lastmod>' . date('Y-m-d', $ts) . '</lastmod>' : '';
     echo '  <url><loc>', h($base . game_path($g)), '</loc>', $mod, "</url>\n";
 }

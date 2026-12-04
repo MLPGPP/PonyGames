@@ -3065,6 +3065,87 @@ body.gf-locked {
   color: var(--color-text-muted);
 }
 
+/* downloads per platform: the versions as buttons, the chosen one's download buttons below */
+.dl-platform {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.dl-platform[hidden] { display: none; }
+
+.dl-platform__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+}
+
+.dl-platform__name {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.dl-tip {
+  margin: 0;
+  padding: 0.1rem 0.75rem;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--color-text-muted);
+}
+
+.dl-platform__meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.6rem;
+}
+
+.dl-platform__downloads {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.dl-platform__downloads b { font-weight: 600; color: var(--color-text); }
+.dl-platform__downloads[hidden] { display: none; }
+
+.dl-platform__version,
+.dl-platform__count {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.dl-platform__select {
+  width: 100%;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.dl-platform__select:hover,
+.dl-platform__select:focus-visible { border-color: var(--color-accent); }
+
+/* the chosen version's buttons: no second frame, no repeated name */
+.dl-version-panel { display: flex; flex-direction: column; gap: 0.4rem; }
+.dl-version-panel[hidden] { display: none; }
+.dl-platform .download-row { padding: 0; background: none; border: 0; }
+.dl-platform .download-row__info { display: none; }
+
+
 /* ==========================================================================
    About Page (about.html)
    ========================================================================== */

@@ -23,6 +23,37 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $errors[] = 'Your session expired, please try again.';
     } else {
         try {
+            if (($_POST['do'] ?? '') === 'bulk-visibility') {
+                // several games at once: on the site / archive only / hidden to check
+                $v = (string)($_POST['visibility'] ?? '');
+                if (!isset(GAME_VISIBILITY[$v])) throw new RuntimeException('Choose what to do with the selected games.');
+                $pick = !empty($_POST['all_matching'])
+                    ? array_map(fn($g) => (string)$g['id'], admin_games_filtered(all_games(), trim((string)($_POST['q'] ?? '')), (string)($_POST['status'] ?? '')))
+                    : array_map('strval', (array)($_POST['ids'] ?? []));
+                $pick = array_flip($pick);
+                $data = load_content('games');
+                $n = 0;
+                foreach ($data['games'] as &$g) {
+                    if (!isset($pick[(string)$g['id']]) || game_visibility($g) === $v) continue;
+                    $g = set_game_visibility($g, $v);
+                    $n++;
+                }
+                unset($g);
+                if ($n) save_content('games', $data, $n . ' games: ' . strtolower(GAME_VISIBILITY[$v]));
+                $_SESSION['admin_flash'] = $n ? $n . ' games are now: ' . strtolower(GAME_VISIBILITY[$v]) . '.' : 'Nothing changed (no games selected, or they already were).';
+                header('Location: games.php' . (($back = http_build_query(array_filter(['q' => $_POST['q'] ?? '', 'status' => $_POST['status'] ?? '']))) ? '?' . $back : '')); exit;
+            }
+            if (($_POST['do'] ?? '') === 'sheet-import') {
+                try {
+                    $r = sheet_import_missing();
+                    $_SESSION['admin_flash'] = ($r['added'] ? 'Added ' . $r['added'] . ' games from the sheet, hidden for now (see “Hidden, to check” in the filter).' : 'Every game of the sheet is already on the site.')
+                        . ($r['linked'] ? ' ' . $r['linked'] . ' games got their screenshots id (picture folder) from the sheet.' : '');
+                    if ($r['problems']) $_SESSION['admin_flash'] .= ' Some values could not be used: ' . implode('; ', array_slice($r['problems'], 0, 8)) . (count($r['problems']) > 8 ? '…' : '');
+                } catch (Throwable $e) {
+                    $_SESSION['admin_flash'] = 'Could not get the games from the sheet: ' . $e->getMessage();
+                }
+                header('Location: games.php'); exit;
+            }
             if (($_POST['do'] ?? '') === 'sheet-sync') {
                 $st = sheet_sync_now();
                 $_SESSION['admin_flash'] = $st['ok'] ? 'Sent ' . $st['rows'] . ' games to the Google Sheet.' : 'Google Sheet sync failed: ' . $st['error'];
@@ -119,6 +150,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
 /* ---------------------------------------------------------------- page */
 $all = all_games();
+
+/** The games list with the search and filter of the list page */
+function admin_games_filtered(array $all, string $q, string $status): array
+{
+    return array_values(array_filter($all, function ($g) use ($q, $status) {
+        if (in_array($status, ['site', 'review', 'archive'], true)) { if (game_visibility($g) !== $status) return false; }
+        elseif ($status === 'hidden') { if (!game_hidden($g)) return false; }
+        elseif ($status !== '' && ($g['status'] ?? '') !== $status && !($status === 'Cancelled' && ($g['status'] ?? '') === 'Abandoned')) return false;
+        if ($q === '') return true;
+        if (ctype_digit($q) && (string)$g['id'] === $q) return true;
+        return mb_stripos(($g['title'] ?? '') . ' ' . implode(' ', (array)($g['author'] ?? [])), $q) !== false;
+    }));
+}
 $editing = null;
 $isNew = isset($_GET['new']);
 if (isset($_GET['id'])) $editing = $all[(string)$_GET['id']] ?? null;
@@ -150,7 +194,7 @@ if ($editing):
     $downloads = (array)($g['downloads'] ?? []);
     $socialLines = implode("\n", array_map(fn($s) => isset($s['label']) && $s['label'] !== '' ? $s['label'] . ' | ' . $s['url'] : $s['url'], (array)($g['socials'] ?? [])));
 ?>
-  <p><a href="games.php">← All games</a><?php if ($g['id'] !== null && !$isNew): ?> · <a href="<?= h(game_path($g)) ?>" target="_blank">View on the site ↗</a><?php endif ?></p>
+  <p><a href="games.php">← All games</a><?php if ($g['id'] !== null && !$isNew && !game_hidden($g)): ?> · <a href="<?= h(game_path($g)) ?>" target="_blank">View on the site ↗</a><?php endif ?></p>
   <h2><?= $isNew ? 'New game' : 'Edit game #' . h((string)$g['id']) ?></h2>
 
   <form method="post" enctype="multipart/form-data" class="editor">
@@ -162,6 +206,8 @@ if ($editing):
       <h3>Basics</h3>
       <div class="grid2">
         <label class="span2">Title <input name="title" required value="<?= h($g['title']) ?>"></label>
+        <label>Visibility <select name="visibility"><?php foreach (GAME_VISIBILITY as $vk => $vl): ?><option value="<?= h($vk) ?>"<?= game_visibility($g) === $vk ? ' selected' : '' ?>><?= h($vl) ?></option><?php endforeach ?></select></label>
+        <p class="muted span2 visibility-note">Games added from the sheet start as “hidden, to check”. “Archive only” keeps a game in games.json and the sheet but never shows it on the site.</p>
         <label>Made by <span class="muted">one per line</span><textarea name="author" rows="2"><?= h(implode("\n", (array)$g['author'])) ?></textarea></label>
         <label>Status <select name="status"><?php foreach (GAME_STATUSES as $s): ?><option<?= ($g['status'] === $s || ($g['status'] === 'Abandoned' && $s === 'Cancelled')) ? ' selected' : '' ?>><?= h($s) ?></option><?php endforeach ?></select></label>
         <label>Release date <span class="muted">2014, 2014-05 or 2014-05-21</span><input name="releaseDate" value="<?= h((string)$g['releaseDate']) ?>"></label>
@@ -183,8 +229,9 @@ if ($editing):
 
     <div class="panel">
       <h3>Description</h3>
+      <label>Short description <input type="text" name="shortDescription" maxlength="<?= GAME_SHORT_MAX ?>" value="<?= h(game_own_short_description($g)) ?>" placeholder="<?= h(game_short_description((string)$g['fullDescription'])) ?>"></label>
+      <p class="muted">One line for the game cards and link previews (up to <?= GAME_SHORT_MAX ?> characters). Empty: the first 50 characters of the description.</p>
       <label>Description <textarea name="fullDescription" rows="6"><?= h((string)$g['fullDescription']) ?></textarea></label>
-      <label>Short description <span class="muted">for cards; empty = first 50 characters of the description</span><input name="shortDescription" value="<?= h((string)$g['shortDescription']) ?>"></label>
     </div>
 
     <div class="panel">
@@ -208,27 +255,71 @@ if ($editing):
     </div>
 
     <div class="panel">
+<?php
+      // uploading builds to the archive's file server (inc/filebrowser.php, admin/builds.php)
+      require_once __DIR__ . '/../inc/filebrowser.php';
+      $builds = fb_enabled() && !$isNew;
+      $canRemoveBuilds = admin_can_manage_accounts();
+?>
       <h3>Downloads &amp; play links</h3>
-      <div class="rows" data-rows="dl">
+      <p class="muted">For a build in the archive, fill in its <strong>build id</strong> (the “archive build id” of the sheet) and leave the link empty: the games.mare.by link and the mirrors are made from it, and the build goes to the sheet. For Flash, a “Play” row with a flash.mare.by link gets the same id.</p>
+<?php if ($builds): ?>
+      <p class="muted">“Upload build” puts a file on the archive's file server (<?= h(parse_url(env('FILEBROWSER_URL'), PHP_URL_HOST) ?: '') ?>) with the next free build id and its MD5, and fills in the row. Save the game afterwards. In a row that already has a build id, the upload replaces that build's file (same id and folder; the old file is deleted once the new one is complete). For a new version with its own id, add a row with ＋ first. Only “Remove build” retires a build and its id. Big files go up in pieces; keep this page open until it says done.</p>
+<?php elseif (!$isNew): ?>
+      <p class="muted">Uploading builds isn't set up (FILEBROWSER_URL and FILEBROWSER_TOKEN in .env).</p>
+<?php endif ?>
+      <div class="rows" data-rows="dl" data-builds-game="<?= h((string)($g['id'] ?? '')) ?>" data-csrf="<?= h($csrf) ?>">
         <?php foreach ($downloads as $d): ?>
         <div class="dlrow">
           <input name="dl_label[]" value="<?= h((string)($d['label'] ?? '')) ?>" placeholder="Label (Windows, Web…)">
           <input name="dl_version[]" value="<?= h((string)($d['version'] ?? '')) ?>" placeholder="Version">
+          <input name="dl_build[]" value="<?= h(preg_match('#^https?://(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $bm) ? $bm[1] : '') ?>" placeholder="Build id" inputmode="numeric" pattern="\d*" title="Archive build id (as in the sheet): fills in the games.mare.by link and its mirrors">
           <input name="dl_url[]" value="<?= h((string)($d['url'] ?? '')) ?>" placeholder="https://" class="url">
           <input name="dl_button[]" value="<?= h((string)($d['buttonText'] ?? '')) ?>" placeholder="Button text">
           <select name="dl_type[]"><?php foreach (['' => 'auto', 'download' => 'download', 'web' => 'play (web)', 'source' => 'author site'] as $k => $l): ?><option value="<?= $k ?>"<?= ($d['type'] ?? '') === $k ? ' selected' : '' ?>><?= $l ?></option><?php endforeach ?></select>
           <textarea name="dl_mirrors[]" rows="2" placeholder="Mirrors: label | url, one per line"><?= h(implode("\n", array_map(fn($m) => ($m['label'] ?? '') . ' | ' . ($m['url'] ?? ''), (array)($d['mirrors'] ?? [])))) ?></textarea>
           <button type="button" class="small" data-remove-row>remove</button>
+          <div class="dlrow__build">
+            <input type="hidden" name="dl_md5[]" value="<?= h((string)($d['md5'] ?? '')) ?>">
+            <select name="dl_show[]" title="Hidden: the download stays here and in the archive, but isn't shown on the site"><option value="">On the site</option><option value="hidden"<?= !empty($d['hidden']) ? ' selected' : '' ?>>Hidden</option></select>
+<?php if ($builds): ?>
+            <button type="button" class="small" data-build-upload>⬆ Upload build</button>
+<?php if ($canRemoveBuilds && !empty($bm[1])): ?>
+            <button type="button" class="small danger" data-build-remove="<?= h($bm[1]) ?>">Remove build <?= h($bm[1]) ?></button>
+<?php endif ?>
+<?php endif ?>
+            <span class="dlrow__status muted"><?= !empty($d['md5']) ? 'MD5 ' . h((string)$d['md5']) : '' ?></span>
+          </div>
         </div>
         <?php endforeach ?>
       </div>
       <button type="button" data-add-row="dl">＋ Download / play link</button>
       <template data-template="dl"><div class="dlrow">
         <input name="dl_label[]" placeholder="Label (Windows, Web…)"><input name="dl_version[]" placeholder="Version">
+        <input name="dl_build[]" placeholder="Build id" inputmode="numeric" pattern="\d*" title="Archive build id (as in the sheet): fills in the games.mare.by link and its mirrors">
         <input name="dl_url[]" placeholder="https://" class="url"><input name="dl_button[]" placeholder="Button text">
         <select name="dl_type[]"><option value="">auto</option><option value="download">download</option><option value="web">play (web)</option><option value="source">author site</option></select>
         <textarea name="dl_mirrors[]" rows="2" placeholder="Mirrors: label | url, one per line"></textarea>
-        <button type="button" class="small" data-remove-row>remove</button></div></template>
+        <button type="button" class="small" data-remove-row>remove</button>
+        <div class="dlrow__build">
+          <input type="hidden" name="dl_md5[]" value="">
+          <select name="dl_show[]" title="Hidden: the download stays here and in the archive, but isn't shown on the site"><option value="">On the site</option><option value="hidden">Hidden</option></select>
+<?php if ($builds): ?>
+          <button type="button" class="small" data-build-upload>⬆ Upload build</button>
+<?php endif ?>
+          <span class="dlrow__status muted"></span>
+        </div></div></template>
+<?php $inTrash = array_filter((array)($g['removedBuilds'] ?? []), fn($r) => empty($r['purged'])); // deleted for good: no longer shown (kept in the data, so its id is never given out again) ?>
+<?php if ($inTrash): ?>
+      <div class="removed-builds">
+        <h4>Removed builds <span class="muted">in the trash on the file server</span></h4>
+<?php foreach ($inTrash as $r): ?>
+        <p>Build <strong><?= h((string)$r['build']) ?></strong> · <?= h(implode(', ', array_filter(array_map(fn($d) => trim(($d['label'] ?? '') . ' ' . ($d['version'] ?? '')), (array)($r['downloads'] ?? []))))) ?>
+          <span class="muted">removed <?= h((string)($r['at'] ?? '')) ?> by <?= h((string)($r['by'] ?? '')) ?></span>
+<?php if ($builds && $canRemoveBuilds): ?> <button type="button" class="small" data-build-restore="<?= h((string)$r['build']) ?>">Restore</button><?php endif ?></p>
+<?php endforeach ?>
+      </div>
+<?php endif ?>
       <label>Socials / Patreon / devlog <span class="muted">for upcoming games; "label | url", one per line</span>
         <textarea name="socials" rows="2"><?= h($socialLines) ?></textarea></label>
     </div>
@@ -292,12 +383,8 @@ if ($editing):
     /* ---------------------------------------------------------------- list */
     $q = trim((string)($_GET['q'] ?? ''));
     $status = (string)($_GET['status'] ?? '');
-    $rows = array_values(array_filter($all, function ($g) use ($q, $status) {
-        if ($status !== '' && ($g['status'] ?? '') !== $status && !($status === 'Cancelled' && ($g['status'] ?? '') === 'Abandoned')) return false;
-        if ($q === '') return true;
-        if (ctype_digit($q) && (string)$g['id'] === $q) return true;
-        return mb_stripos(($g['title'] ?? '') . ' ' . implode(' ', (array)($g['author'] ?? [])), $q) !== false;
-    }));
+    $rows = admin_games_filtered($all, $q, $status);
+    $vcount = array_count_values(array_map('game_visibility', $all));
     usort($rows, fn($a, $b) => strcmp((string)($b['dateAdded'] ?? ''), (string)($a['dateAdded'] ?? '')) ?: ((int)$b['id'] <=> (int)$a['id']));
     $per = 50;
     $pages = max(1, (int)ceil(count($rows) / $per));
@@ -309,7 +396,7 @@ if ($editing):
   <div class="toolbar">
     <form method="get" class="search">
       <input name="q" value="<?= h($q) ?>" placeholder="Title, maker or id" autofocus>
-      <select name="status"><option value="">All statuses</option><?php foreach (GAME_STATUSES as $s): ?><option<?= $status === $s ? ' selected' : '' ?>><?= h($s) ?></option><?php endforeach ?></select>
+      <select name="status"><option value="">All statuses</option><?php foreach (GAME_STATUSES as $s): ?><option<?= $status === $s ? ' selected' : '' ?>><?= h($s) ?></option><?php endforeach ?><optgroup label="Visibility"><?php foreach (['site' => 'On the site', 'review' => 'Hidden, to check', 'archive' => 'Archive only'] as $vk => $vl): ?><option value="<?= $vk ?>"<?= $status === $vk ? ' selected' : '' ?>><?= h($vl) ?> (<?= (int)($vcount[$vk] ?? 0) ?>)</option><?php endforeach ?></optgroup></select>
       <button>Search</button>
       <span class="muted"><?= count($rows) ?> of <?= count($all) ?> games</span>
     </form>
@@ -319,28 +406,53 @@ if ($editing):
     </div>
   </div>
   <p class="muted note-git">Changes here go live right away and are saved on the server (with a backup of the old file).</p>
-<?php if (sheet_sync_enabled()): $sheet = sheet_sync_status(); ?>
+<?php if (sheet_sync_enabled()): $sheet = sheet_sync_status() ?? []; $push = $sheet['push'] ?? null; $copyTab = sheet_copy_tab(); ?>
   <form method="post" class="sheet-sync">
     <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="sheet-sync">
-    <span class="muted">Google Sheet (tab “<?= h(env('SHEET_TAB', 'site')) ?>”):
-<?php if (!$sheet): ?> not synced yet.
-<?php elseif ($sheet['ok']): ?> <span class="sheet-sync__ok">✓</span> updated <?= h(date('M j, H:i', (int)$sheet['at'])) ?> (<?= (int)$sheet['rows'] ?> games).
-<?php else: ?> <span class="sheet-sync__err">✗ last try <?= h(date('M j, H:i', (int)$sheet['at'])) ?> failed: <?= h((string)$sheet['error']) ?></span>
+    <span class="muted">Google Sheet, tab “source”:
+<?php if (!$push): ?> no changes sent yet.
+<?php elseif ($push['ok']): ?> <span class="sheet-sync__ok">✓</span> last change sent <?= h(date('M j, H:i', (int)$push['at'])) ?>.
+<?php else: ?> <span class="sheet-sync__err">✗ <?= h(date('M j, H:i', (int)$push['at'])) ?>: <?= h((string)$push['error']) ?></span>
+<?php endif ?>
+<?php if ($copyTab !== ''): ?> · copy in tab “<?= h($copyTab) ?>”:
+<?php if (!isset($sheet['ok'])): ?> not made yet.
+<?php elseif ($sheet['ok']): ?> <span class="sheet-sync__ok">✓</span> <?= h(date('M j, H:i', (int)$sheet['at'])) ?> (<?= (int)$sheet['rows'] ?> games).
+<?php else: ?> <span class="sheet-sync__err">✗ <?= h(date('M j, H:i', (int)$sheet['at'])) ?>: <?= h((string)$sheet['error']) ?></span>
+<?php endif ?>
 <?php endif ?></span>
-    <button class="small">Sync now</button>
+<?php if ($copyTab !== ''): ?>    <button class="small" title="Rewrites the tab “<?= h($copyTab) ?>” with the whole list">Sync now</button>
+<?php endif ?>
+  </form>
+  <form method="post" class="sheet-sync" data-busy="Getting the games… (can take a minute)">
+    <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="sheet-import">
+    <span class="muted">Games that are in “source” but not on the site yet (they come in hidden):</span>
+    <button class="small">Add them to the site</button>
   </form>
 <?php endif ?>
+  <form method="post" id="bulk" class="bulk-bar">
+    <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="bulk-visibility">
+    <input type="hidden" name="q" value="<?= h($q) ?>"><input type="hidden" name="status" value="<?= h($status) ?>">
+    <label class="check"><input type="checkbox" data-check-all> All on this page</label>
+<?php if (count($rows) > count($shown)): ?>
+    <label class="check"><input type="checkbox" name="all_matching" value="1"> All <?= count($rows) ?> in this list (every page)</label>
+<?php endif ?>
+    <span class="muted">Selected:</span>
+    <button class="small" name="visibility" value="site">Put on the site</button>
+    <button class="small" name="visibility" value="archive">Archive only</button>
+    <button class="small" name="visibility" value="review">Hidden, to check</button>
+  </form>
   <table class="list">
-    <tr><th></th><th>#</th><th>Title</th><th>Made by</th><th>Status</th><th>Added</th><th></th></tr>
+    <tr><th></th><th></th><th>#</th><th>Title</th><th>Made by</th><th>Status</th><th>Added</th><th></th></tr>
     <?php foreach ($shown as $g): ?>
     <tr>
+      <td class="pick"><input type="checkbox" name="ids[]" value="<?= h((string)$g['id']) ?>" form="bulk" aria-label="Select <?= h($g['title']) ?>"></td>
       <td class="thumb"><?php if (!empty($g['thumbnail'])): ?><img src="<?= h($g['thumbnail']) ?>" alt="" loading="lazy"><?php endif ?></td>
       <td class="muted"><?= h((string)$g['id']) ?></td>
-      <td><a href="games.php?id=<?= h(urlencode((string)$g['id'])) ?>"><strong><?= h($g['title']) ?></strong></a></td>
+      <td><a href="games.php?id=<?= h(urlencode((string)$g['id'])) ?>"><strong><?= h($g['title']) ?></strong></a><?php if (game_visibility($g) === 'review'): ?> <span class="tag tag--open" title="Not on the site yet: check it, then put it on the site">to check</span><?php elseif (game_visibility($g) === 'archive'): ?> <span class="tag" title="Kept in the archive, never on the site">archive only</span><?php endif ?></td>
       <td><?= h(implode(', ', (array)($g['author'] ?? []))) ?></td>
       <td><?= h(STATUS_LABELS[$g['status']] ?? $g['status']) ?></td>
       <td class="muted"><?= h((string)($g['dateAdded'] ?? '')) ?></td>
-      <td class="acts"><a class="button" href="games.php?id=<?= h(urlencode((string)$g['id'])) ?>">Edit</a> <a href="<?= h(game_path($g)) ?>" target="_blank" title="View on the site">↗</a></td>
+      <td class="acts"><a class="button" href="games.php?id=<?= h(urlencode((string)$g['id'])) ?>">Edit</a> <?php if (!game_hidden($g)): ?><a href="<?= h(game_path($g)) ?>" target="_blank" title="View on the site">↗</a><?php endif ?></td>
     </tr>
     <?php endforeach ?>
   </table>
@@ -349,7 +461,7 @@ if ($editing):
   <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=3"></script>
+<script src="admin.js?v=16"></script>
 <script src="/js/shot-editor.js?v=1"></script>
 <script src="screenshots.js?v=3"></script>
 </body></html>

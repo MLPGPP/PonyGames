@@ -137,6 +137,62 @@ function find_game($id): ?array
     return $games[(string)$id] ?? null;
 }
 
+/** One of the site's "no picture yet" images, always the same one for a game. */
+function game_placeholder($id): string
+{
+    return '/assets/gamarenopic' . (abs((int)$id) % 3 + 1) . '.jpg';
+}
+
+/**
+ * The game's pictures that are really there: a picture in s/<n>/ whose file
+ * isn't on the server (yet) is left out. None left: the placeholder.
+ */
+function game_images(array $g): array
+{
+    $out = [];
+    foreach (array_merge([(string)($g['thumbnail'] ?? '')], (array)($g['screenshots'] ?? [])) as $p) {
+        if (!is_string($p) || $p === '' || in_array($p, $out, true)) continue;
+        if (preg_match('#^/?s/\d+/[^/]+$#', $p) && !is_file(ROOT . '/' . ltrim($p, '/'))) continue;
+        $out[] = $p;
+    }
+    return $out ?: [game_placeholder($g['id'] ?? 0)];
+}
+
+/**
+ * Where a game shows: 'site' (for everyone), 'review' (hidden: new, e.g. from
+ * the sheet, still to be checked) or 'archive' (hidden on purpose: kept in the
+ * archive and the sheet, never on the site). In games.json: "hidden": true,
+ * plus "archived": true for the archive.
+ */
+const GAME_VISIBILITY = ['site' => 'On the site', 'review' => 'Hidden, to check', 'archive' => 'Archive only (stays hidden)'];
+
+function game_visibility(array $g): string
+{
+    if (empty($g['hidden'])) return 'site';
+    return !empty($g['archived']) ? 'archive' : 'review';
+}
+
+function set_game_visibility(array $g, string $v): array
+{
+    unset($g['hidden'], $g['archived']);
+    if ($v === 'review' || $v === 'archive') $g['hidden'] = true;
+    if ($v === 'archive') $g['archived'] = true;
+    return $g;
+}
+
+/** Hidden in the admin ("hidden": true): not on the site yet, only in /admin/. */
+function game_hidden(array $g): bool
+{
+    return !empty($g['hidden']);
+}
+
+/** A game the visitors may see (not hidden), or null. */
+function find_public_game($id): ?array
+{
+    $g = find_game($id);
+    return $g && !game_hidden($g) ? $g : null;
+}
+
 /** Same rules as gameSlug() in js/main.js, keep them in step. */
 function slugify(string $title): string
 {

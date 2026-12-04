@@ -6,7 +6,7 @@ require __DIR__ . '/inc/submissions.php';
 require __DIR__ . '/inc/layout.php';
 
 $me = current_user();
-$editGame = isset($_GET['edit']) ? find_game($_GET['edit']) : null;
+$editGame = isset($_GET['edit']) ? find_public_game($_GET['edit']) : null;
 $mode = ($editGame || isset($_GET['fix'])) ? 'fix' : (isset($_GET['resource']) ? 'resource' : 'new');
 $known = known_tags();
 
@@ -198,11 +198,12 @@ render_page_start(
 
       <section class="submit-card">
         <h2 class="submit-card__title">About the game</h2>
+        <label class="post-form__field">Short description <span class="muted">(optional)</span>
+          <input type="text" name="shortDescription" maxlength="160" placeholder="One line about the game, for the game cards.">
+        </label>
         <label class="post-form__field">Description <span class="req" aria-hidden="true">*</span>
           <textarea name="fullDescription" rows="6" maxlength="5000" placeholder="What is it about? What do you do in the game? The maker's own description is perfect."></textarea>
         </label>
-        <label class="post-form__field">Short description <span class="field-hint">One line for the game cards. We'll make one if you leave it empty</span>
-          <input name="shortDescription" maxlength="200" autocomplete="off"></label>
       </section>
 
       <section class="submit-card">

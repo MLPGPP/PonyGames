@@ -1,9 +1,52 @@
 /**
- * Pony Games -> Google Sheet
+ * Pony Games <-> Google Sheet
  *
- * The site sends its whole game list here after every change, and this
- * script rewrites ONE tab with it (by default "site"). It never touches
- * any other tab: it only writes tabs listed in ALLOWED_TABS.
+ * The team's own "source" tab, both ways. Its layout stays as it is: one row
+ * per build, the id formula in column A, the link and mirror formulas.
+ *
+ * Sheet -> site (onSheetEdit): after an edit in "source", all rows of that
+ * game go to the site, which takes over the edited columns: name, status,
+ * engine, source link, age restriction, description, genre or tags,
+ * creator(s), release date, characters, playtime, added, and the builds
+ * (version, platform, archive build id, type, mirrors) as its downloads.
+ * A new name becomes a new game on the site, with the id the sheet gives it
+ * (and "Add them to the site" in the admin adds every name that isn't on the
+ * site yet). Changing a name in one row changes it in all rows of that game,
+ * so it keeps its id. Deleting rows deletes nothing on the site; the other
+ * way round, a download row taken out of a game on the site (not "Remove
+ * build") deletes its row here (the game's last row stays, with its build
+ * cells emptied), and so does a test build deleted for good.
+ * When the site can't take an edit, the cell gets a note starting with
+ * "Pony Games:" that says why.
+ *
+ * Game info (SHARED_COLUMNS: age restriction, screenshots, genre or tags,
+ * characters, jam) edited in one row is copied to all rows of that game.
+ * Everything else is per build. On every sync, an empty ("?" or blank) cell
+ * in FILL_COLUMNS gets the value of the game's newest build that has one.
+ * The site makes the game's status, dates, engines, playtime and makers from
+ * all builds together (inc/sheet_source.php, src_aggregate).
+ *
+ * Site -> sheet (doPost, "changes"): game info goes into all rows of the
+ * game; status, engine, release date and playtime only fill empty cells; the
+ * rest only goes into cells that still held the old value (or "?"/empty), so
+ * builds that differ on purpose keep their own value. In the description a
+ * new line is two spaces (and two spaces are a new line on the site).
+ * Cells with a formula are never written. A game added on the site gets a new row at the bottom.
+ * Downloads with an archive build id made or changed on the site go into the
+ * row with that build id (or a new row at the bottom). "screenshots id" is
+ * the game's picture folder s/<id>/ on the site, both ways.
+ *
+ * Besides that, the site can keep a full read-only copy of its list in the
+ * tab "site" (ALLOWED_TABS); that tab is rewritten on every change.
+ *
+ * The menu "Pony Games" (appears after reloading the sheet) has "List games
+ * with different descriptions": it writes the tab "different descriptions"
+ * from the current "source" (and only reads "source").
+ *
+ * Careful: the ids come from the order of the names in "source". A new name
+ * in a row ABOVE other games moves their ids; the site then refuses edits for
+ * those games (the name won't match). Add new games at the bottom. (Pasting
+ * several names at once doesn't rename the other rows of those games.)
  *
  * Setup (once):
  *   1. In the sheet: Extensions -> Apps Script. Paste this whole file
@@ -14,14 +57,50 @@
  *      Execute as: Me. Who has access: Anyone. Click Deploy and allow access.
  *   4. Copy the web app URL (ends in /exec) into the site's .env as
  *      SHEET_WEBHOOK_URL.
- *   5. In /admin/ -> Games, press "Sync now" once.
+ *   5. Put the site's address in SITE_URL below, save, then pick
+ *      "installEditTrigger" in the function list at the top and click Run
+ *      (once; allow access). From then on edits in "source" go to the site.
+ *   6. In /admin/ -> Games, press "Sync now" once.
  *
  * After changing this script: Deploy -> Manage deployments -> edit (pencil)
  * -> Version: New version -> Deploy. (The URL stays the same.)
  */
 
 const SECRET = 'PUT-THE-SAME-LONG-RANDOM-PASSWORD-AS-IN-THE-SITE-ENV-HERE';
+// the site, for sheet -> site (no slash at the end), e.g. 'https://pony.games'
+const SITE_URL = 'https://pony.games';
+// only for a test site behind a password (like dev.kaasy.nl): 'user:password', else ''
+const SITE_LOGIN = '';
+// the team's tab, and where its header and data start
+const SOURCE_TAB = 'source';
+const HEADER_ROW = 1;   // column names
+const LABEL_ROW = 2;    // names under a header (telegram, mare.by, Scrogne…)
+const FIRST_ROW = 3;    // first game row
+// the columns the site uses: the header, or the label under it (lowercase)
+const SYNC_COLUMNS = ['id', "name's", 'version', 'platform', 'telegram', 'mare.by', 'status', 'engine', 'source link',
+  'archive build id', 'age restriction', 'short description or pitch', 'genre or tags', 'creator(s) \\ publisher',
+  'release date', 'type', 'characters', 'playtime', 'added to the sheet', 'scrogne', 'windows logic', 'screenshots id'];
+// sheet status -> status on the site (the same as in inc/sheet_source.php)
+const STATUS_GROUP = {
+  'released': 'Released', 'beta': 'In Development', 'demo': 'In Development', 'concept': 'Upcoming',
+  'storepage': 'Upcoming', 'discontinued': 'Cancelled', 'cancelled': 'Cancelled',
+};
+// Game info: the same in all its rows. An edit in one row is copied to the other rows
+// with the same id (and a change on the site goes into all of them).
+const SHARED_COLUMNS = ['age restriction', 'screenshots', 'screenshots id', 'genre or tags', 'characters', 'developed for jam'];
+// Per build, but an empty cell ("?" or blank) gets the value of the game's newest
+// build that has one, on every sync. (Version, platform, links, build id, status,
+// release date, type and added are never filled in from another build.)
+const FILL_COLUMNS = SHARED_COLUMNS.concat(['engine', 'playtime', 'creator(s) \\ publisher', 'short description or pitch']);
+const DATE_COLUMNS = ['release date', 'added to the sheet'];
+const NOTE_PREFIX = 'Pony Games: ';
+// the full copy of the site's list (rewritten every time; not "source")
 const ALLOWED_TABS = ['site'];
+// Real dropdown chips (with their colours) are copied from this tab, from the
+// column with the same header (status, platforms, engine…). Columns it doesn't
+// have get coloured text instead.
+const CHIPS_FROM_TAB = 'source';
+const CHIP_COLUMNS = ['status', 'platforms', 'engine'];
 
 function doPost(e) {
   let body;
@@ -33,6 +112,9 @@ function doPost(e) {
   if (!body || SECRET.indexOf('PUT-THE-SAME') === 0 || body.secret !== SECRET) {
     return reply_({ ok: false, error: 'wrong secret' });
   }
+  if (body.action === 'changes') return reply_(applyChanges_(body));
+  if (body.action === 'nextId') return reply_({ ok: true, nextId: nextId_() });
+  if (body.action === 'export') return reply_(exportGames_());
   const tabName = String(body.tab || 'site');
   if (ALLOWED_TABS.indexOf(tabName) === -1) {
     return reply_({ ok: false, error: 'the tab "' + tabName + '" is not in ALLOWED_TABS' });
@@ -55,6 +137,7 @@ function doPost(e) {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = ss.getSheetByName(tabName) || ss.insertSheet(tabName);
     sheet.clear(); // contents and formatting; the formatting is put back below
+    sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns()).clearDataValidations(); // old dropdowns too
     sheet.clearConditionalFormatRules();
     const all = [header].concat(rows);
     // make room, then write everything at once
@@ -67,7 +150,7 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
-  return reply_({ ok: true, rows: rows.length });
+  return reply_({ ok: true, rows: rows.length, nextId: nextId_() });
 }
 
 /* ---------- look: the same style as the "source" tab ---------- */
@@ -149,9 +232,12 @@ function format_(sheet, header, count, links) {
       return [b.build()];
     }));
   });
-  // coloured status and platform cells
+  // dropdown chips: copied from the same column in CHIPS_FROM_TAB, colours and all
+  const chipped = copyChips_(sheet, header, count);
+  // coloured status and platform cells, for the columns that didn't get real chips
   const rules = [];
   const chip = function (range, list, exact) {
+    if (chipped.indexOf(range.getColumn()) !== -1) return;
     list.forEach(function (c) {
       const r = SpreadsheetApp.newConditionalFormatRule().setBackground(c[1]).setFontColor(c[2]).setRanges([range]);
       rules.push((exact ? r.whenTextEqualTo(c[0]) : r.whenTextStartsWith(c[0])).build());
@@ -170,6 +256,675 @@ function format_(sheet, header, count, links) {
   // filters on the header row (sorting/filtering in the tab itself)
   if (sheet.getFilter()) sheet.getFilter().remove();
   sheet.getRange(1, 1, last, cols).createFilter();
+}
+
+/**
+ * Apps Script can't make dropdown chips with colours from scratch, but it can
+ * copy a column's dropdown (the chip style, the colour per option and "allow
+ * multiple selections") from another tab. For each CHIP_COLUMNS header found in
+ * both tabs, the dropdown of the first data row in CHIPS_FROM_TAB is copied to
+ * every row here. Returns the column numbers that got chips.
+ */
+function copyChips_(sheet, header, count) {
+  const done = [];
+  if (!count) return done;
+  const src = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CHIPS_FROM_TAB);
+  if (!src || src.getLastRow() < 2) return done;
+  const srcHeader = src.getRange(1, 1, 1, src.getLastColumn()).getValues()[0]
+    .map(function (h) { return String(h).trim().toLowerCase(); });
+  CHIP_COLUMNS.forEach(function (name) {
+    const here = header.indexOf(name) + 1;
+    const there = srcHeader.indexOf(name) + 1;
+    if (!here || !there) return;
+    // the first row below the header that has a dropdown
+    let cell = null;
+    const rules = src.getRange(2, there, Math.min(src.getLastRow() - 1, 50), 1).getDataValidations();
+    for (let i = 0; i < rules.length; i++) if (rules[i][0]) { cell = src.getRange(i + 2, there); break; }
+    if (!cell) return;
+    try {
+      cell.copyTo(sheet.getRange(2, here, count, 1), SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+      done.push(here);
+    } catch (err) {
+      // not copyable: the coloured text below is used instead
+    }
+  });
+  return done;
+}
+
+/* ---------- the "source" tab ---------- */
+
+function sourceSheet_() {
+  return SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SOURCE_TAB);
+}
+
+/** Per column of "source": its name (the label under the header, else the header), lowercase. */
+function columnNames_(sheet) {
+  const cols = sheet.getLastColumn();
+  const top = sheet.getRange(HEADER_ROW, 1, 1, cols).getValues()[0];
+  const under = LABEL_ROW ? sheet.getRange(LABEL_ROW, 1, 1, cols).getValues()[0] : [];
+  const names = [];
+  for (let c = 0; c < cols; c++) {
+    const label = String(under[c] === undefined || under[c] === null ? '' : under[c]).trim();
+    names.push((label !== '' ? label : String(top[c] || '')).trim().toLowerCase());
+  }
+  return names;
+}
+
+/** A cell as text for the site: dates as 2024-05-31, whole numbers without decimals. */
+function cellText_(v, tz) {
+  if (v instanceof Date) return Utilities.formatDate(v, tz, 'yyyy-MM-dd');
+  if (typeof v === 'number' && Math.floor(v) === v) return String(v);
+  return String(v === null || v === undefined ? '' : v);
+}
+
+function blank_(s) {
+  s = String(s).trim();
+  return s === '' || s === '?' || s === '~';
+}
+
+function same_(a, b) {
+  const n = function (s) { return String(s).replace(/\s+/g, ' ').trim().toLowerCase(); };
+  return n(a) === n(b);
+}
+
+/** The id the sheet gives the next new name (the highest id + 1). */
+function nextId_() {
+  const sheet = sourceSheet_();
+  if (!sheet || sheet.getLastRow() < FIRST_ROW) return 0;
+  const idCol = columnNames_(sheet).indexOf('id') + 1;
+  if (!idCol) return 0;
+  const ids = sheet.getRange(FIRST_ROW, idCol, sheet.getLastRow() - FIRST_ROW + 1, 1).getValues();
+  let max = -1;
+  ids.forEach(function (r) { if (typeof r[0] === 'number' && r[0] > max) max = r[0]; });
+  return max + 1;
+}
+
+/** Every game of "source" with all its rows, for "Add them to the site" in the admin. */
+function exportGames_() {
+  const sheet = sourceSheet_();
+  if (!sheet) return { ok: false, error: 'there is no tab "' + SOURCE_TAB + '"' };
+  const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  const names = columnNames_(sheet);
+  const idCol = names.indexOf('id');
+  if (idCol === -1) return { ok: false, error: 'no "id" column in "' + SOURCE_TAB + '"' };
+  const lastRow = sheet.getLastRow();
+  if (lastRow < FIRST_ROW) return { ok: true, games: [], nextId: 0 };
+  const all = sheet.getRange(FIRST_ROW, 1, lastRow - FIRST_ROW + 1, names.length).getValues();
+  const games = {};
+  const order = [];
+  all.forEach(function (line) {
+    const id = cellText_(line[idCol], tz).trim();
+    if (id === '') return;
+    const values = {};
+    names.forEach(function (n, c) { if (n && SYNC_COLUMNS.indexOf(n) !== -1) values[n] = cellText_(line[c], tz); });
+    if (!games[id]) { games[id] = { id: id, rows: [] }; order.push(id); }
+    games[id].rows.push({ values: values });
+  });
+  return { ok: true, games: order.map(function (id) { return games[id]; }), nextId: nextId_() };
+}
+
+/* ---------- tools in the sheet's menu ---------- */
+
+// the tab with games whose builds have different descriptions (rewritten each time; never "source")
+const DESCRIPTIONS_TAB = 'different descriptions';
+
+/** The "Pony Games" menu in the sheet (Google runs this when the sheet opens). */
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Pony Games')
+    .addItem('List games with different descriptions', 'listDifferentDescriptions')
+    .addToUi();
+}
+
+/**
+ * Writes the tab "different descriptions": every game in "source" whose builds
+ * have more than one description (spaces and capitals don't count, "?" and empty
+ * cells are skipped), one line per description with the rows that use it
+ * (click a row number to go there). Reads "source" only.
+ */
+function listDifferentDescriptions() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = sourceSheet_();
+  if (!sheet) { ss.toast('There is no tab "' + SOURCE_TAB + '".', 'Pony Games', 8); return; }
+  const tz = ss.getSpreadsheetTimeZone();
+  const names = columnNames_(sheet);
+  const idCol = names.indexOf('id'), nameCol = names.indexOf("name's"), descCol = names.indexOf('short description or pitch');
+  const verCol = names.indexOf('version'), addedCol = names.indexOf('added to the sheet');
+  if (idCol === -1 || nameCol === -1 || descCol === -1) { ss.toast('Could not find the id, name or description column.', 'Pony Games', 8); return; }
+  const lastRow = sheet.getLastRow();
+  if (lastRow < FIRST_ROW) return;
+  const values = sheet.getRange(FIRST_ROW, 1, lastRow - FIRST_ROW + 1, names.length).getValues();
+  const norm = function (t) { return String(t).replace(/\s+/g, ' ').trim().toLowerCase(); };
+  const games = {};
+  const order = [];
+  values.forEach(function (line, i) {
+    const id = cellText_(line[idCol], tz).trim();
+    if (id === '' || String(line[nameCol]).trim() === '') return;
+    if (!games[id]) { games[id] = { id: id, name: String(line[nameCol]).trim(), rows: 0, descs: {}, keys: [] }; order.push(id); }
+    const g = games[id];
+    g.rows++;
+    const text = String(line[descCol]);
+    if (blank_(text)) return;
+    const key = norm(text);
+    if (!g.descs[key]) { g.descs[key] = { text: text, rows: [], versions: [] }; g.keys.push(key); }
+    g.descs[key].rows.push(FIRST_ROW + i);
+    const v = verCol === -1 ? '' : cellText_(line[verCol], tz).trim();
+    if (v !== '' && !blank_(v) && g.descs[key].versions.indexOf(v) === -1) g.descs[key].versions.push(v);
+  });
+
+  let tab = ss.getSheetByName(DESCRIPTIONS_TAB);
+  if (!tab) tab = ss.insertSheet(DESCRIPTIONS_TAB);
+  tab.clear();
+  const gid = sheet.getSheetId();
+  const out = [['id', 'name', 'builds', '#', 'versions', 'rows in "' + SOURCE_TAB + '"', 'description']];
+  const bands = [];
+  const links = []; // per line: the first row in "source" (its row numbers link there)
+  let n = 0;
+  order.forEach(function (id) {
+    const g = games[id];
+    if (g.keys.length < 2) return;
+    n++;
+    g.keys.forEach(function (key, j) {
+      const d = g.descs[key];
+      out.push([j === 0 ? g.id : '', j === 0 ? g.name : '', j === 0 ? g.rows : '', (j + 1) + ' of ' + g.keys.length,
+        d.versions.join(', '), d.rows.join(', '), d.text.replace(/ {2,}/g, '\n')]);
+      links.push(d.rows[0]);
+      bands.push(n % 2);
+    });
+  });
+  tab.getRange(1, 1, out.length, out[0].length).setValues(out);
+  // the row numbers as a link to the first of them in "source" (a link, not a formula:
+  // formulas need ";" or "," depending on the sheet's language)
+  if (links.length) {
+    tab.getRange(2, 6, links.length, 1).setRichTextValues(links.map(function (first, i) {
+      return [SpreadsheetApp.newRichTextValue().setText(String(out[i + 1][5]))
+        .setLinkUrl('#gid=' + gid + '&range=A' + first).build()];
+    }));
+  }
+  tab.setFrozenRows(1);
+  tab.getRange(1, 1, 1, out[0].length).setFontWeight('bold').setBackground('#dddddd');
+  if (out.length > 1) {
+    const body = tab.getRange(2, 1, out.length - 1, out[0].length);
+    body.setVerticalAlignment('top').setWrap(true);
+    tab.getRange(2, 1, out.length - 1, out[0].length).setBackgrounds(bands.map(function (b) {
+      return out[0].map(function () { return b ? '#f3f6fb' : '#ffffff'; });
+    }));
+  }
+  [60, 240, 60, 60, 160, 160, 700].forEach(function (w, i) { tab.setColumnWidth(i + 1, w); });
+  ss.toast(n + ' games have builds with different descriptions (tab "' + DESCRIPTIONS_TAB + '").', 'Pony Games', 8);
+}
+
+/* ---------- sheet -> site ---------- */
+
+/** Run this once (pick it at the top, click Run): from then on every edit in "source" goes to the site. */
+function installEditTrigger() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'onSheetEdit') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('onSheetEdit').forSpreadsheet(ss).onEdit().create();
+  ss.toast('Edits in the "' + SOURCE_TAB + '" tab now go to ' + SITE_URL + '.', 'Pony Games', 8);
+}
+
+/** The installed edit trigger: sends every game with an edited row to the site. */
+function onSheetEdit(e) {
+  if (!e || !e.range) return;
+  const sheet = e.range.getSheet();
+  if (sheet.getName() !== SOURCE_TAB) return;
+  const first = Math.max(e.range.getRow(), FIRST_ROW);
+  const last = e.range.getLastRow();
+  if (last < first) return;
+  const names = columnNames_(sheet);
+  const idCol = names.indexOf('id');
+  if (idCol === -1) return;
+  // the edited columns that the site uses
+  const edited = [];
+  for (let c = e.range.getColumn(); c <= e.range.getLastColumn(); c++) {
+    const name = names[c - 1];
+    if (name && name !== 'id' && SYNC_COLUMNS.indexOf(name) !== -1 && edited.indexOf(name) === -1) edited.push(name);
+  }
+  const shared = [];
+  for (let c = e.range.getColumn(); c <= e.range.getLastColumn(); c++) {
+    if (SHARED_COLUMNS.indexOf(names[c - 1]) !== -1) shared.push(c);
+  }
+  if (!edited.length && !shared.length) return;
+
+  // a new name in one row: the other rows of that game (the same old name) get it too,
+  // so the game keeps its id (ids come from the order of the names)
+  const nameColNo = names.indexOf("name's") + 1;
+  const single = e.range.getNumRows() === 1 && e.range.getNumColumns() === 1;
+  let renamedFrom = null;
+  if (single && e.range.getColumn() === nameColNo && e.oldValue !== undefined) {
+    const was = String(e.oldValue).trim();
+    const now = String(e.range.getValue()).trim();
+    if (was !== '' && now !== '' && was.toLowerCase() !== now.toLowerCase()) {
+      renamedFrom = was;
+      const col = sheet.getRange(FIRST_ROW, nameColNo, Math.max(sheet.getLastRow() - FIRST_ROW + 1, 1), 1).getValues();
+      col.forEach(function (r, i) {
+        const row = FIRST_ROW + i;
+        if (row !== e.range.getRow() && String(r[0]).trim().toLowerCase() === was.toLowerCase()) sheet.getRange(row, nameColNo).setValue(now);
+      });
+    }
+  }
+
+  SpreadsheetApp.flush(); // the id formulas of new rows
+  const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  const lastRow = sheet.getLastRow();
+  const all = sheet.getRange(1, 1, lastRow, names.length).getValues();
+  copySharedCells_(sheet, e.range, names, all, idCol, first, last, tz);
+  // empty cells of these games get the value of their newest build that has one
+  const touched = {};
+  for (let row = first; row <= last; row++) { const id = cellText_(all[row - 1][idCol], tz).trim(); if (id !== '') touched[id] = true; }
+  fillEmptyCells_(sheet, names, all, null, idCol, Object.keys(touched), tz);
+  if (!edited.length) return; // only a column the site doesn't use (copied to the other rows above)
+  const keep = [];
+  names.forEach(function (n, c) { if (SYNC_COLUMNS.indexOf(n) !== -1) keep.push(c); });
+  const rowValues = function (r) {
+    const out = {};
+    keep.forEach(function (c) { out[names[c]] = cellText_(all[r][c], tz); });
+    return out;
+  };
+  const idOf = function (r) { return cellText_(all[r][idCol], tz).trim(); };
+  // the games of the edited rows, with all their rows
+  const games = {};
+  const order = [];
+  const nameCol = nameColNo - 1;
+  for (let row = first; row <= last; row++) {
+    const id = idOf(row - 1);
+    const key = id === '' ? 'row' + row : id;
+    if (!games[key]) { games[key] = { id: id, rows: [] }; order.push(key); }
+    const line = { row: row, edited: true, values: rowValues(row - 1) };
+    if (renamedFrom !== null) line.oldName = renamedFrom;
+    games[key].rows.push(line);
+  }
+  for (let r = FIRST_ROW - 1; r < lastRow; r++) {
+    const id = idOf(r);
+    if (id === '' || !games[id] || (r + 1 >= first && r + 1 <= last)) continue;
+    games[id].rows.push({ row: r + 1, edited: false, values: rowValues(r) });
+  }
+
+  let who = '';
+  try { who = (e.user && e.user.getEmail()) || Session.getActiveUser().getEmail() || ''; } catch (err) { /* not shared */ }
+  const headers = {};
+  if (SITE_LOGIN) headers.Authorization = 'Basic ' + Utilities.base64Encode(SITE_LOGIN);
+  let res;
+  try {
+    const answer = UrlFetchApp.fetch(SITE_URL + '/api/sheet-sync.php', {
+      method: 'post', contentType: 'application/json', headers: headers, muteHttpExceptions: true,
+      payload: JSON.stringify({
+        secret: SECRET, who: who, nextId: nextId_(), edited: edited,
+        games: order.map(function (k) { return games[k]; }),
+      }),
+    });
+    const text = answer.getContentText();
+    try {
+      res = JSON.parse(text);
+    } catch (err) {
+      // not the site's answer: a login, a Cloudflare check, a missing file, a PHP error…
+      const title = (/<title>([^<]*)<\/title>/i.exec(text) || [])[1] || text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+      const code = answer.getResponseCode();
+      const hint = code === 401 ? ' (the site wants a login: fill in SITE_LOGIN)'
+        : code === 403 ? ' (blocked; Cloudflare? allow /api/sheet-sync.php)'
+        : code === 404 ? ' (is api/sheet-sync.php uploaded, and SITE_URL right?)'
+        : code >= 500 ? ' (an error on the server: see its PHP error log)' : '';
+      res = { ok: false, error: 'the site answered HTTP ' + code + hint + ': ' + title };
+    }
+  } catch (err) {
+    res = { ok: false, error: 'the site could not be reached (' + err + ')' };
+  }
+  // notes on the edited cells: why the site didn't take it, or cleared when it did
+  const note = function (row, text) {
+    const cells = sheet.getRange(row, e.range.getColumn(), 1, e.range.getNumColumns());
+    const notes = cells.getNotes()[0];
+    cells.setNotes([notes.map(function (n) {
+      if (text) return NOTE_PREFIX + text;
+      return String(n).indexOf(NOTE_PREFIX) === 0 ? '' : n; // someone else's note stays
+    })]);
+  };
+  if (!res || !res.ok) {
+    for (let row = first; row <= last; row++) note(row, 'not saved on the site: ' + ((res && res.error) || 'unknown error'));
+    SpreadsheetApp.getActiveSpreadsheet().toast((res && res.error) || 'unknown error', 'Pony Games: not saved', 10);
+    return;
+  }
+  const added = [];
+  (res.results || []).forEach(function (r) {
+    (r.rows || []).forEach(function (row) {
+      if (r.error) note(row, 'not saved on the site: ' + r.error);
+      else if (!r.skipped) note(row, '');
+    });
+    if (r.new) added.push('#' + r.id);
+    if (r.error) SpreadsheetApp.getActiveSpreadsheet().toast(r.error, 'Pony Games: not saved', 10);
+  });
+  if (added.length) SpreadsheetApp.getActiveSpreadsheet().toast('Added to the site: ' + added.join(', '), 'Pony Games', 6);
+}
+
+/**
+ * General info (SHARED_COLUMNS) edited in a row goes into the other rows of
+ * that game (the same id) too. Formula cells are left alone. `all` is updated.
+ */
+function copySharedCells_(sheet, range, names, all, idCol, first, last, tz) {
+  const cols = [];
+  for (let c = range.getColumn(); c <= range.getLastColumn(); c++) {
+    if (SHARED_COLUMNS.indexOf(names[c - 1]) !== -1) cols.push(c - 1);
+  }
+  if (!cols.length) return;
+  const byId = {};
+  for (let r = FIRST_ROW - 1; r < all.length; r++) {
+    const id = cellText_(all[r][idCol], tz).trim();
+    if (id !== '') (byId[id] = byId[id] || []).push(r);
+  }
+  const formulas = {};
+  for (let row = first; row <= last; row++) {
+    const id = cellText_(all[row - 1][idCol], tz).trim();
+    if (id === '' || !byId[id]) continue;
+    cols.forEach(function (c) {
+      const v = all[row - 1][c];
+      byId[id].forEach(function (r) {
+        if (r + 1 >= first && r + 1 <= last) return; // an edited row itself
+        if (cellText_(all[r][c], tz) === cellText_(v, tz)) return;
+        const key = (r + 1) + ':' + (c + 1);
+        if (formulas[key] === undefined) formulas[key] = sheet.getRange(r + 1, c + 1).getFormula();
+        if (formulas[key]) return;
+        sheet.getRange(r + 1, c + 1).setValue(v);
+        all[r][c] = v;
+      });
+    });
+  }
+}
+
+/**
+ * In the rows of these games: an empty cell ("?" or blank) of a FILL_COLUMNS
+ * column gets the value of the game's newest build (by "added to the sheet",
+ * else the lowest row) that has one. Formula cells are left alone; `values` is updated.
+ */
+function fillEmptyCells_(sheet, names, values, formulas, idCol, ids, tz) {
+  if (!ids.length) return 0;
+  const want = {};
+  ids.forEach(function (id) { want[String(id)] = []; });
+  for (let r = FIRST_ROW - 1; r < values.length; r++) {
+    const id = cellText_(values[r][idCol], tz).trim();
+    if (want[id] && String(values[r][names.indexOf("name's")]).trim() !== '') want[id].push(r);
+  }
+  const addedCol = names.indexOf('added to the sheet');
+  let n = 0;
+  Object.keys(want).forEach(function (id) {
+    const rows = want[id];
+    if (rows.length < 2) return;
+    // newest build first
+    const newest = rows.slice().sort(function (a, b) {
+      const da = addedCol === -1 ? '' : cellText_(values[a][addedCol], tz);
+      const db = addedCol === -1 ? '' : cellText_(values[b][addedCol], tz);
+      return da === db ? b - a : (da < db ? 1 : -1);
+    });
+    FILL_COLUMNS.forEach(function (name) {
+      const c = names.indexOf(name);
+      if (c === -1) return;
+      const from = newest.filter(function (r) { return !blank_(cellText_(values[r][c], tz)); })[0];
+      if (from === undefined) return;
+      rows.forEach(function (r) {
+        if (!blank_(cellText_(values[r][c], tz))) return;
+        const isFormula = formulas ? formulas[r] && formulas[r][c] : sheet.getRange(r + 1, c + 1).getFormula();
+        if (isFormula) return;
+        sheet.getRange(r + 1, c + 1).setValue(values[from][c]);
+        values[r][c] = values[from][c];
+        n++;
+      });
+    });
+  });
+  return n;
+}
+
+/* ---------- site -> sheet ---------- */
+
+/** The options of a dropdown column (from its first game row), lowercase -> as written. */
+function options_(sheet, col) {
+  const out = {};
+  try {
+    const rule = sheet.getRange(FIRST_ROW, col).getDataValidation();
+    if (!rule) return out;
+    const type = rule.getCriteriaType();
+    let list = [];
+    if (type === SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST) list = rule.getCriteriaValues()[0] || [];
+    else if (type === SpreadsheetApp.DataValidationCriteria.VALUE_IN_RANGE) {
+      list = rule.getCriteriaValues()[0].getValues().map(function (r) { return r[0]; });
+    }
+    list.forEach(function (v) { v = String(v).trim(); if (v) out[v.toLowerCase()] = v; });
+  } catch (err) { /* no dropdown */ }
+  return out;
+}
+
+function listOf_(s) {
+  return String(s).split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x !== ''; });
+}
+
+/** What a cell becomes for one change, or null to leave it. */
+function newCell_(cur, ch, opts, col) {
+  const pick = function (v) { return opts[String(v).toLowerCase()] || v; };
+  if (ch.mode === 'list') {
+    let list = blank_(cur) ? [] : listOf_(cur);
+    const before = list.join(', ');
+    const low = function (l) { return l.map(function (x) { return x.toLowerCase(); }); };
+    list = list.filter(function (x) { return low(ch.remove || []).indexOf(x.toLowerCase()) === -1; });
+    (ch.add || []).forEach(function (x) { if (low(list).indexOf(x.toLowerCase()) === -1) list.push(pick(x)); });
+    const after = list.length ? list.join(', ') : (blank_(cur) ? cur : '?');
+    return after === before || (blank_(cur) && !list.length) ? null : after;
+  }
+  if (ch.mode === 'fill') {
+    // status, engine, release date, playtime: the site has them from all builds together, so only empty cells
+    return blank_(cur) && !blank_(ch['new']) ? pick(ch['new']) : null;
+  }
+  if (ch.mode === 'status') {
+    const group = STATUS_GROUP[String(cur).trim().toLowerCase()];
+    if (group === ch['new']) return null;
+    return (blank_(cur) || group === ch.old) ? pick(ch.value) : null;
+  }
+  // replace: only where it still says the old value, or nothing (general info: in every row)
+  if (SHARED_COLUMNS.indexOf(col) === -1 && !(blank_(cur) || same_(cur, ch.old))) return null;
+  let v = ch['new'];
+  if (v === '') v = col === 'short description or pitch' ? '' : '?';
+  if (same_(cur, v)) return null;
+  return pick(v);
+}
+
+/** A value as it goes into a cell: dates as dates, text that looks like a formula as text. */
+function cellValue_(v, col) {
+  if (DATE_COLUMNS.indexOf(col) !== -1) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v));
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  if (typeof v === 'string' && /^[=+\-@]/.test(v)) return "'" + v;
+  return v;
+}
+
+/** body: {changes: [{id, title, set: {column: change}}], adds: [{id, values: {column: value}}]} */
+function applyChanges_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = sourceSheet_();
+    if (!sheet) return { ok: false, error: 'there is no tab "' + SOURCE_TAB + '"' };
+    const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+    const names = columnNames_(sheet);
+    const col = function (name) { return names.indexOf(name); };
+    const idCol = col('id');
+    const nameCol = col("name's");
+    if (idCol === -1 || nameCol === -1) return { ok: false, error: 'no "id" or "name\'s" column in "' + SOURCE_TAB + '"' };
+    const lastRow = sheet.getLastRow();
+    const range = sheet.getRange(1, 1, lastRow, names.length);
+    const values = range.getValues();
+    const formulas = range.getFormulas();
+    const rowsOf = {};
+    let lastNamed = FIRST_ROW - 1;
+    for (let r = FIRST_ROW - 1; r < lastRow; r++) {
+      const id = cellText_(values[r][idCol], tz).trim();
+      if (id !== '') (rowsOf[id] = rowsOf[id] || []).push(r);
+      if (String(values[r][nameCol]).trim() !== '') lastNamed = r + 1;
+    }
+    const optCache = {};
+    const opts = function (c) { return optCache[c] || (optCache[c] = options_(sheet, c + 1)); };
+    const results = [];
+    const toDelete = []; // rows of builds taken off the site (1-based)
+
+    (body.changes || []).forEach(function (change) {
+      const id = String(change.id);
+      // only the rows that still have the name the site had (so moved ids can't do harm)
+      const rows = (rowsOf[id] || []).filter(function (r) { return same_(values[r][nameCol], change.title); });
+      if (!rows.length) {
+        results.push({ id: id, error: (rowsOf[id] ? 'the rows with id ' + id + ' have another name than "' + change.title + '" (did the ids move?)' : 'no rows with id ' + id) + '; not written' });
+        return;
+      }
+      let written = 0;
+      const missing = [];
+      Object.keys(change.set || {}).forEach(function (name) {
+        if (name === '_builds') {
+          written += writeBuilds_(change.set[name].builds || [], rows, id);
+          return;
+        }
+        const c = col(name);
+        if (c === -1) { missing.push(name); return; }
+        rows.forEach(function (r) {
+          if (formulas[r][c]) return; // never over a formula
+          const v = newCell_(cellText_(values[r][c], tz), change.set[name], opts(c), name);
+          if (v === null) return;
+          sheet.getRange(r + 1, c + 1).setValue(cellValue_(v, name));
+          values[r][c] = v; // a later change in the same column sees it
+          written++;
+        });
+      });
+      results.push(missing.length ? { id: id, written: written, error: 'no column ' + missing.join(', ') } : { id: id, written: written });
+    });
+
+    /**
+     * Builds added or changed on the site: the row with that archive build id
+     * (or the old one, or a row of the game without a build id and the same
+     * version) gets the version, platform and build id; else a new row below
+     * the last game, with the game's general info copied from one of its rows.
+     */
+    function writeBuilds_(builds, rows, id) {
+      const kC = col('archive build id'), vC = col('version'), pC = col('platform'), tC = col('telegram');
+      if (kC === -1) return 0; // no build id column
+      let n = 0;
+      const put = function (r, c, v) {
+        if (c === -1 || formulas[r][c] || v === undefined || v === null || v === '') return;
+        if (cellText_(values[r][c], tz) === String(v)) return;
+        const o = opts(c);
+        const val = o[String(v).toLowerCase()] || v;
+        sheet.getRange(r + 1, c + 1).setValue(cellValue_(val, names[c]));
+        values[r][c] = val;
+        n++;
+      };
+      builds.forEach(function (b) {
+        const k = function (r) { return cellText_(values[r][kC], tz).trim(); };
+        let r = rows.filter(function (x) { return k(x) === String(b.build); })[0];
+        if (b.only) {
+          // a build removed in the admin (or put back): only its row's type
+          if (r !== undefined) put(r, col('type'), b.type);
+          return;
+        }
+        if (b.remove) {
+          // a build taken off the site: its row goes (deleted at the end, from the bottom up);
+          // the game's last row stays, with only the build's own cells emptied
+          if (r === undefined) return;
+          if (rows.length > 1) {
+            toDelete.push(r + 1);
+            rows.splice(rows.indexOf(r), 1);
+            n++;
+          } else {
+            [kC, vC, pC, tC, col('md5')].forEach(function (c) {
+              if (c === -1 || formulas[r][c] || blank_(cellText_(values[r][c], tz))) return;
+              sheet.getRange(r + 1, c + 1).setValue('');
+              values[r][c] = '';
+              n++;
+            });
+          }
+          return;
+        }
+        if (r === undefined && b.old_build) r = rows.filter(function (x) { return k(x) === String(b.old_build); })[0];
+        if (r === undefined) r = rows.filter(function (x) { return blank_(k(x)) && vC !== -1 && same_(values[x][vC], b.version); })[0];
+        if (r === undefined) {
+          // a new row at the bottom (same name, so the same id)
+          // copy from the game's fullest row
+          let from = rows[0];
+          let most = -1;
+          rows.forEach(function (x) {
+            const filled = values[x].filter(function (v) { return !blank_(cellText_(v, tz)); }).length;
+            if (filled > most) { most = filled; from = x; }
+          });
+          const row = ++lastNamed;
+          if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
+          while (values.length < row) values.push(names.map(function () { return ''; }));
+          while (formulas.length < row) formulas.push(names.map(function () { return ''; }));
+          r = row - 1;
+          formulas[r] = sheet.getRange(row, 1, 1, names.length).getFormulas()[0];
+          names.forEach(function (name, c) {
+            if (formulas[r][c] || name === 'id') return;
+            const copy = name === "name's" || FILL_COLUMNS.indexOf(name) !== -1 ||
+              ['status', 'engine', 'source link', 'distributing platform', 'distributing', 'type'].indexOf(name) !== -1;
+            const v = copy ? values[from][c] : '';
+            if (v !== '' && v !== null) { sheet.getRange(row, c + 1).setValue(v); values[r][c] = v; }
+          });
+          put(r, col('added to the sheet'), Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
+          rows.push(r);
+          (rowsOf[id] = rowsOf[id] || []).push(r);
+        }
+        put(r, kC, Number(b.build));
+        put(r, vC, b.version);
+        put(r, pC, b.platform);
+        if (b.telegram && tC !== -1 && blank_(cellText_(values[r][tC], tz))) put(r, tC, b.telegram);
+        if (b.md5) put(r, col('md5'), b.md5); // "Build Hash" (MD5) of a build uploaded in the admin
+      });
+      return n;
+    }
+    const addedRows = [];
+    (body.adds || []).forEach(function (add) {
+      const id = String(add.id);
+      const title = String((add.values || {})["name's"] || '');
+      if ((rowsOf[id] || []).some(function (r) { return same_(values[r][nameCol], title); })) {
+        results.push({ id: id, written: 0 }); // already there
+        return;
+      }
+      const row = ++lastNamed; // the first free row below the last game
+      if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
+      Object.keys(add.values || {}).forEach(function (name) {
+        const c = col(name);
+        if (c === -1) return;
+        const cell = sheet.getRange(row, c + 1);
+        if (cell.getFormula()) return;
+        let v = add.values[name];
+        const o = opts(c);
+        if (name === 'genre or tags' || name === 'characters' || name === 'creator(s) \\ publisher') {
+          v = listOf_(v).map(function (x) { return o[x.toLowerCase()] || x; }).join(', ');
+        } else if (o[String(v).toLowerCase()]) v = o[String(v).toLowerCase()];
+        cell.setValue(cellValue_(v, name));
+      });
+      addedRows.push({ id: id, row: row });
+    });
+    if (addedRows.length) {
+      SpreadsheetApp.flush();
+      addedRows.forEach(function (a) {
+        const got = cellText_(sheet.getRange(a.row, idCol + 1).getValue(), tz).trim();
+        results.push(got === a.id ? { id: a.id, row: a.row, added: true }
+          : { id: a.id, row: a.row, added: true, error: 'added in row ' + a.row + ', but the sheet gave it id ' + (got || '(none)') + ' instead of ' + a.id });
+      });
+    }
+    // rows of builds taken off the site: from the bottom up, so the row numbers stay right
+    if (toDelete.length) {
+      SpreadsheetApp.flush();
+      toDelete.filter(function (r, i) { return toDelete.indexOf(r) === i; })
+        .sort(function (a, b) { return b - a; })
+        .forEach(function (r) { sheet.deleteRow(r); });
+      results.push({ deletedRows: toDelete.length });
+    }
+    // every game that was synced: empty cells get the value of its newest build
+    const synced = (body.changes || []).map(function (c) { return String(c.id); }).concat((body.adds || []).map(function (a) { return String(a.id); }));
+    if (synced.length) {
+      SpreadsheetApp.flush();
+      const fresh = sheet.getRange(1, 1, sheet.getLastRow(), names.length);
+      fillEmptyCells_(sheet, names, fresh.getValues(), fresh.getFormulas(), idCol, synced, tz);
+    }
+    return { ok: true, results: results, nextId: nextId_() };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 // opening the web app URL in a browser shows that it's running
