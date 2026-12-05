@@ -1,2 +1,8 @@
 .env
 .idea
+webhook.php
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
