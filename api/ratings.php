@@ -6,7 +6,7 @@
  *   GET /api/ratings.php -> { "ratings":   { "<game id>": [average, number of reviews], ... },
  *                             "likes":     { "<game id>": n, ... },
  *                             "bookmarks": { "<game id>": n, ... },
- *                             "downloads": { "<game id>": n, ... },   (see api/track.php)
+ *                             "downloads": { "<game id>": n, ... },   (the archive's count, else api/track.php)
  *                             "plays":     { "<game id>": n, ... } }
  *
  * Hidden reviews don't count; bookmarks are those of members (the others only
@@ -33,6 +33,12 @@ try {
     }
 } catch (Throwable $e) {
     error_log('ratings api: ' . $e->getMessage());
+}
+// downloads: the archive's count (games.mare.by) for games with builds there; others keep the clicks counted here
+require_once __DIR__ . '/../inc/archive_counts.php';
+foreach (all_games() as $g) {
+    $n = game_archive_downloads($g);
+    if ($n !== null) { if ($n > 0) $downloads[(string)$g['id']] = $n; else unset($downloads[(string)$g['id']]); }
 }
 echo json_encode(['ratings' => (object)$ratings, 'likes' => (object)$likes, 'bookmarks' => (object)$bookmarks,
     'downloads' => (object)$downloads, 'plays' => (object)$plays], JSON_UNESCAPED_SLASHES);

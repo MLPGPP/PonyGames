@@ -83,6 +83,16 @@ function archive_build_ids(array $downloads): array
     return array_keys($ids);
 }
 
+/**
+ * A game's downloads: from the archive (all its archive builds together, also
+ * hidden ones) when it has builds there, otherwise null (then the site's own
+ * count of clicks on its download links is shown).
+ */
+function game_archive_downloads(array $g): ?int
+{
+    return archive_downloads((array)($g['downloads'] ?? []));
+}
+
 /** Downloads of these downloads in the archive, or null when not known */
 function archive_downloads(array $downloads): ?int
 {
