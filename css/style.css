@@ -4086,6 +4086,10 @@ body.gf-locked {
 .settings-form { display: flex; flex-direction: column; gap: 0.7rem; align-items: flex-start; }
 .settings-form .post-form__field { width: 100%; }
 .settings-form--inline { margin-bottom: 0.9rem; }
+.avatar-setting { display: flex; flex-wrap: wrap; gap: 0.9rem 1.1rem; align-items: center; margin-bottom: 0.8rem; }
+.avatar-setting .settings-form { flex: 1 1 12rem; min-width: 0; }
+.avatar-setting__now { width: 72px; height: 72px; }
+.avatar-setting input[type="file"] { max-width: 100%; }
 .settings-check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.9rem; }
 
 /* members on game pages */
@@ -4647,3 +4651,19 @@ body.gf-locked {
 .req-time { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; color: var(--color-text-muted); }
 .req-time select { font: inherit; color: var(--color-text); background: var(--color-bg); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: 0.45rem 0.5rem; }
 .req-card__more > form { display: flex; margin-top: 0.6rem; }
+
+/* Settings → Profile picture: the crop dialog (js/account.js) */
+.avatar-crop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 1rem; background: rgba(0, 0, 0, 0.7); }
+.avatar-crop[hidden] { display: none; }
+.avatar-crop__box { width: min(100%, 360px); padding: 1.3rem 1.4rem; text-align: center; background: var(--color-bg-alt); border: 1px solid var(--color-border); border-radius: var(--radius-md); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
+.avatar-crop__title { margin: 0 0 0.3rem; font-size: 1.15rem; }
+.avatar-crop__help { margin: 0 0 1rem; font-size: 0.85rem; color: var(--color-text-muted); }
+.avatar-crop__stage { position: relative; margin: 0 auto; overflow: hidden; border-radius: 12px; background: #000; cursor: grab; touch-action: none; user-select: none; }
+.avatar-crop__stage:active { cursor: grabbing; }
+.avatar-crop__stage:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.avatar-crop__stage img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; pointer-events: none; }
+/* outside the circle is darkened: the round avatar is what others see */
+.avatar-crop__stage::after { content: ""; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.55); border: 2px solid rgba(255, 255, 255, 0.85); pointer-events: none; }
+.avatar-crop__zoom { display: flex; align-items: center; gap: 0.6rem; margin: 1rem auto 0; max-width: 280px; color: var(--color-text-muted); }
+.avatar-crop__zoom input { flex: 1; accent-color: var(--color-accent); }
+.avatar-crop__actions { display: flex; justify-content: center; gap: 0.6rem; margin-top: 1.1rem; }

@@ -274,6 +274,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     $_SESSION['admin_flash'] = isset(ADMIN_ROLES[$role]) ? 'This account now has ' . ADMIN_ROLES[$role] . ' access to the admin panel.' : 'Admin access removed.';
                 }
                 break;
+            case 'avatar-remove': // an unfitting profile picture (on the account's page)
+                $st = $pdo->prepare('SELECT display_name, avatar_url FROM users WHERE id = ?');
+                $st->execute([$id]);
+                $target = $st->fetch();
+                if ($target && $target['avatar_url'] !== '') {
+                    avatar_remove($id);
+                    notify_moderation($id, '', 'A moderator removed your profile picture',
+                        'It didn\'t fit the site rules. You can upload another picture in your settings.', 0);
+                    $_SESSION['admin_flash'] = 'Removed the profile picture of ' . $target['display_name'] . '; they got a message about it.';
+                } else {
+                    $_SESSION['admin_flash'] = 'That account has no profile picture (anymore).';
+                }
+                break;
             case 'logout': admin_logout(); header('Location: ./'); exit;
         }
         $back = isset($_POST['view']) ? '?view=' . urlencode((string)$_POST['view']) : '';
@@ -607,7 +620,10 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
       $nTips = (int)$st->fetchColumn(); ?>
     <p><a href="?view=users">← All accounts</a></p>
     <div class="panel">
-      <h2><?= h($u['display_name']) ?> <span class="muted">★ <?= (int)$u['stars'] ?></span><?= $banned ? ' <span class="tag tag--banned">Banned</span>' : '' ?></h2>
+      <h2><?php if ($u['avatar_url'] !== ''): ?><img class="admin-avatar" src="<?= h($u['avatar_url']) ?>" alt="" width="40" height="40"> <?php endif ?><?= h($u['display_name']) ?> <span class="muted">★ <?= (int)$u['stars'] ?></span><?= $banned ? ' <span class="tag tag--banned">Banned</span>' : '' ?></h2>
+<?php if ($u['avatar_url'] !== ''): ?>
+      <div class="inline-act"><?= $form('avatar-remove', $uid, 'Remove profile picture', 'user', true) ?></div>
+<?php endif ?>
       <p class="muted">
         <?= h($u['email'] ?? 'no email') ?> ·
         joined <?= date('Y-m-d', (int)$u['created_at']) ?><?= $u['last_login'] ? ' · last login ' . date('Y-m-d', (int)$u['last_login']) : '' ?> ·

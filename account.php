@@ -66,11 +66,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             session_regenerate_id(true);
             flash('ok', $user['password_hash'] ? 'Your password is changed.' : 'Your password is set. You can now log in with your email.');
         }
+    } elseif ($action === 'avatar') {
+        if (!rate_ok('avatar', 10, 3600)) flash('error', 'Too many new pictures. Please try again later.');
+        elseif (($e = avatar_save($uid, (array)($_FILES['avatar'] ?? []))) !== '') flash('error', $e);
+        else flash('ok', 'Your new profile picture is saved.');
+    } elseif ($action === 'avatar-remove') {
+        avatar_remove($uid);
+        flash('ok', 'Your profile picture is removed.');
     } elseif ($action === 'delete') {
         $confirmed = $user['password_hash'] ? $checkPassword() : trim((string)($_POST['confirm'] ?? '')) === 'DELETE';
         if (!$confirmed) {
             flash('error', $user['password_hash'] ? 'Your password is not right, your account was not deleted.' : 'Type DELETE to confirm.');
         } else {
+            avatar_remove($uid);
             delete_user($uid, !empty($_POST['delete_posts']));
             // stay in the (now anonymous) session so the goodbye message shows
             unset($_SESSION['uid']);
@@ -287,6 +295,27 @@ render_page_start($tab === 'settings' ? 'Settings' : 'Your account');
 
 <?php else: /* settings */ ?>
     <div class="settings-grid">
+      <section class="settings-card" id="picture">
+        <h2 class="settings-card__title">Profile picture</h2>
+        <p class="settings-card__text">Shown next to your name and your messages. After choosing a picture you can crop it.</p>
+        <div class="avatar-setting">
+          <?= avatar_html($user, 'account-hero__avatar avatar-setting__now') ?>
+          <form method="post" enctype="multipart/form-data" class="settings-form">
+            <?= csrf_field() ?><input type="hidden" name="action" value="avatar">
+            <label class="post-form__field"><span class="visually-hidden">Picture</span>
+              <input type="file" name="avatar" accept="image/png,image/jpeg,image/webp,image/gif" required></label>
+            <span class="settings-card__text settings-card__text--muted">JPG, PNG, WebP or GIF, at most 5 MB.</span>
+            <button class="btn btn--accent">Upload picture</button>
+          </form>
+        </div>
+<?php if (!empty($user['avatar_url'])): ?>
+        <form method="post" class="settings-form settings-form--inline">
+          <?= csrf_field() ?><input type="hidden" name="action" value="avatar-remove">
+          <button class="btn btn--ghost">Remove picture</button>
+        </form>
+<?php endif ?>
+      </section>
+
       <section class="settings-card">
         <h2 class="settings-card__title">Display name</h2>
         <p class="settings-card__text">Shown next to your reviews and discussion messages.</p>

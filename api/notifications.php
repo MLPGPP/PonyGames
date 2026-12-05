@@ -73,8 +73,9 @@ try {
                 'kind' => 'mod',
                 'game' => (string)$n['game_id'],
                 'title' => (string)$n['title'],
-                'body' => 'On ' . ($g['title'] ?? 'a game') . ': ' . $n['body'],
-                'link' => $g ? game_path($g) . ($n['post_id'] ? '#post-' . (int)$n['post_id'] : '') : null,
+                // about a game (a review or message), or about the account (e.g. its profile picture)
+                'body' => (string)$n['game_id'] === '' ? (string)$n['body'] : 'On ' . ($g['title'] ?? 'a game') . ': ' . $n['body'],
+                'link' => $g ? game_path($g) . ($n['post_id'] ? '#post-' . (int)$n['post_id'] : '') : ((string)$n['game_id'] === '' ? '/account?tab=settings#picture' : null),
                 'thumb' => '/assets/mascot-head.png',
                 'avatar_color' => null,
                 'at' => (int)$n['created_at'],

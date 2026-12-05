@@ -716,3 +716,7 @@ button.danger { border-color: #c0392b; color: #ff8a80; }
 .archive-check tr.is-bad td.state, .check-steps .is-bad { color: #e0533d; }
 .archive-check td { overflow-wrap: anywhere; }
 .check-steps { margin: .4rem 0 0; padding-left: 1.2rem; }
+
+/* profile picture on an account's page */
+.admin-avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; vertical-align: middle; }
+.inline-act form { display: inline-block; }

@@ -610,6 +610,61 @@ function avatar_html(array $u, string $class = 'avatar'): string
     return '<span class="' . h($class) . ' ' . h($class) . '--letter" aria-hidden="true">' . h($letter) . '</span>';
 }
 
+/* ---------- profile pictures ----------
+ * Uploaded on the Settings page. Stored outside the website folder (next to the
+ * database, in avatars/<user id>.webp), always re-made as a 256×256 WebP (so
+ * nothing but the picture itself is kept), and served by /api/avatar.php.
+ * users.avatar_url points there (with ?v= so a new picture shows at once);
+ * empty = the mascot avatar.
+ */
+const AVATAR_SIZE = 256;
+const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+
+function avatar_file(int $uid): string
+{
+    $dir = dirname(community_db_path()) . '/avatars';
+    if (!is_dir($dir)) mkdir($dir, 0770, true);
+    return $dir . '/' . $uid . '.webp';
+}
+
+/** Saves an uploaded picture as the account's avatar; returns an error message, or '' when it worked */
+function avatar_save(int $uid, array $upload): string
+{
+    $err = (int)($upload['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($err === UPLOAD_ERR_NO_FILE) return 'Please choose a picture.';
+    if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE || (int)($upload['size'] ?? 0) > AVATAR_MAX_BYTES) return 'That picture is too big (at most 5 MB).';
+    if ($err !== UPLOAD_ERR_OK || !is_uploaded_file((string)$upload['tmp_name'])) return 'The upload didn\'t work. Please try again.';
+    if (!function_exists('imagecreatefromstring') || !function_exists('imagewebp')) return 'Pictures can\'t be uploaded on this server right now.';
+    $info = @getimagesize((string)$upload['tmp_name']);
+    if (!$info || !in_array($info[2], [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_WEBP, IMAGETYPE_GIF], true)) return 'Please use a JPG, PNG, WebP or GIF picture.';
+    if ($info[0] * $info[1] > 40000000) return 'That picture is too large (at most 40 megapixels).';
+    $src = @imagecreatefromstring((string)file_get_contents((string)$upload['tmp_name']));
+    if (!$src) return 'That file could not be read as a picture.';
+    // the middle square, scaled to AVATAR_SIZE
+    $w = imagesx($src);
+    $h = imagesy($src);
+    $side = min($w, $h);
+    $out = imagecreatetruecolor(AVATAR_SIZE, AVATAR_SIZE);
+    imagealphablending($out, false);
+    imagesavealpha($out, true);
+    imagefill($out, 0, 0, imagecolorallocatealpha($out, 0, 0, 0, 127));
+    imagecopyresampled($out, $src, 0, 0, intdiv($w - $side, 2), intdiv($h - $side, 2), AVATAR_SIZE, AVATAR_SIZE, $side, $side);
+    $file = avatar_file($uid);
+    $ok = imagewebp($out, $file . '.tmp', 85);
+    imagedestroy($src);
+    imagedestroy($out);
+    if (!$ok || !rename($file . '.tmp', $file)) { @unlink($file . '.tmp'); return 'The picture could not be saved. Please try again.'; }
+    db()->prepare('UPDATE users SET avatar_url = ? WHERE id = ?')->execute(['/api/avatar.php?id=' . $uid . '&v=' . time(), $uid]);
+    return '';
+}
+
+/** Removes the account's picture: the mascot avatar again */
+function avatar_remove(int $uid): void
+{
+    @unlink(avatar_file($uid));
+    db()->prepare("UPDATE users SET avatar_url = '' WHERE id = ?")->execute([$uid]);
+}
+
 /* Notifications (bell). A reply that was deleted or hidden since no longer counts. */
 const NOTIFICATION_LIVE_SQL = "(n.kind <> 'reply' OR EXISTS (SELECT 1 FROM posts p WHERE p.id = n.post_id AND p.hidden = 0))";
 
