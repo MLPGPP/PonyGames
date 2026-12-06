@@ -377,6 +377,50 @@ function warningLabelsOf(item) {
     .map((t) => String(t.label || "").toLowerCase());
 }
 
+// The filter switches (Show NSFW / Show Gore / Show Anthro…): a logged-in member's are kept with the account
+// (api/account.php action "filters"), a visitor's in the browser session (cookie pg_filters, gone when the
+// browser closes). The pages bring them along (data-filter-prefs, inc/auth.php user_filter_prefs()).
+// js/mods.js uses these too.
+let filterPrefsCache = null;
+// the saved switches as the page brought them (data-filter-prefs on the filter form), right away
+function filterPrefsNow() {
+  const el = document.querySelector("[data-filter-prefs]");
+  if (!el) return null;
+  try {
+    const f = JSON.parse(el.dataset.filterPrefs);
+    if (f && typeof f === "object") { if (!filterPrefsCache) filterPrefsCache = f; return f; }
+  } catch (e) {}
+  return null;
+}
+function loadFilterPrefs() {
+  if (typeof pgMe !== "function") return Promise.resolve(null);
+  return pgMe().then((d) => {
+    if (!d || !d.user) return null;
+    if (!filterPrefsCache) filterPrefsCache = d.filters && typeof d.filters === "object" ? d.filters : {};
+    return d.filters ? filterPrefsCache : null;
+  });
+}
+let filterPrefsTimer = null;
+function saveFilterPrefs(change) {
+  clearTimeout(filterPrefsTimer);
+  filterPrefsTimer = setTimeout(() => {
+    const old = filterPrefsCache || filterPrefsNow() || {};
+    filterPrefsCache = { ...old, ...change, heads: { ...(old.heads || {}), ...(change.heads || {}) } };
+    pgMe().then((d) => {
+      if (d && d.user) accountApi({ action: "filters", ...filterPrefsCache }).catch(() => {});
+      else document.cookie = "pg_filters=" + encodeURIComponent(JSON.stringify(filterPrefsCache)) + "; path=/; SameSite=Lax"; // no end date: the session
+    });
+  }, 500);
+}
+window.pgFilterPrefs = { load: loadFilterPrefs, save: saveFilterPrefs };
+
+// lowercase labels of the item's black tags (heads-ups like "anthro", "gen ai")
+function blackLabelsOf(item) {
+  return (item.tags || [])
+    .filter((t) => t && typeof t === "object" && normalizeTagType(t.type) === "black")
+    .map((t) => String(t.label || "").toLowerCase());
+}
+
 // true only if every warning label the item carries is toggled visible.
 // A game tagged both nsfw and gore needs both toggles on. Unrecognized
 // warning labels default to gated-by-showNsfw, the safer side.
@@ -1944,9 +1988,11 @@ function buildTagFilterChips(containerId, values, activeSet, onToggle, sortFn) {
 }
 
 function gameMatchesFilters(game, filters) {
-  const { search, genres, tags, releaseYears, playtimes, statuses, engines, platforms, showNsfw, showGore } = filters;
+  const { search, genres, tags, releaseYears, playtimes, statuses, engines, platforms, showNsfw, showGore, hideBlack } = filters;
 
   if (!warningsSatisfied(game, showNsfw, showGore)) return false;
+  // a black tag switched off ("Show Anthro" etc.) hides its games
+  if (hideBlack && hideBlack.size && blackLabelsOf(game).some((l) => hideBlack.has(l))) return false;
 
   if (search) {
     const terms = search.toLowerCase().split(/[\s,]+/).filter(Boolean);
@@ -2127,6 +2173,48 @@ async function initGamesPage() {
   const chipsEl = document.getElementById("filter-chips");
   const nsfwToggle = document.getElementById("filter-nsfw");
   const goreToggle = document.getElementById("filter-gore");
+  // a "Show …" switch per black tag the games use (most used first): on at first, except the ones in
+  // HEADS_OFF; ?hide=Anthro switches one off, ?show=Gen%20AI one on
+  const HEADS_OFF = ["gen ai"];
+  const headsBox = document.getElementById("filter-heads");
+  if (headsBox) {
+    const seen = new Map();
+    allGames.forEach((g) => (g.tags || []).forEach((t) => {
+      if (t && typeof t === "object" && normalizeTagType(t.type) === "black" && t.label) {
+        const k = String(t.label).toLowerCase();
+        if (!seen.has(k)) seen.set(k, { label: String(t.label), n: 0 });
+        seen.get(k).n++;
+      }
+    }));
+    const q = new URLSearchParams(window.location.search);
+    const on = new Set(q.getAll("show").map((v) => v.toLowerCase()));
+    const off = new Set([...HEADS_OFF, ...q.getAll("hide").map((v) => v.toLowerCase())].filter((k) => !on.has(k)));
+    // the member's saved switches (in the page, so they're right at once), unless the link says otherwise
+    const savedHeads = (filterPrefsNow() || {}).heads;
+    if (savedHeads && !q.has("hide") && !q.has("show")) {
+      Object.entries(savedHeads).forEach(([k, v]) => (v ? off.delete(k) : off.add(k)));
+    }
+    headsBox.innerHTML = [...seen.entries()]
+      .sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label))
+      .map(([k, v]) => `<label class="nsfw-toggle nsfw-toggle--heads" title="Games with the black tag “${escapeHtml(v.label)}”">
+        <input type="checkbox" data-heads="${escapeHtml(k)}"${off.has(k) ? "" : " checked"} />
+        <span class="nsfw-toggle__label">Show ${escapeHtml(v.label)}</span><span class="nsfw-toggle__track"></span></label>`)
+      .join("");
+    headsBox.hidden = !seen.size;
+  }
+  // the member's saved switches (unless the link says otherwise), and saving them when they change
+  const headInputs = () => Array.from(headsBox ? headsBox.querySelectorAll("[data-heads]") : []);
+  const saveSwitches = () => saveFilterPrefs({
+    nsfw: !!nsfwToggle?.checked,
+    gore: !!goreToggle?.checked,
+    heads: Object.fromEntries(headInputs().map((c) => [c.dataset.heads, c.checked])),
+  });
+  [nsfwToggle, goreToggle].forEach((t) => t?.addEventListener("change", saveSwitches));
+  headsBox?.addEventListener("change", saveSwitches);
+  // (Show NSFW / Show Gore come checked from the page already: games.php, upcoming.php)
+  const hiddenBlack = () => new Set(Array.from(headsBox ? headsBox.querySelectorAll("[data-heads]") : []).filter((c) => !c.checked).map((c) => c.dataset.heads));
+  // a switch that's not as it starts counts as a filter ("Clear all" puts it back)
+  const headsChanged = () => Array.from(headsBox ? headsBox.querySelectorAll("[data-heads]") : []).some((c) => c.checked === HEADS_OFF.includes(c.dataset.heads));
   const sortSelect = document.getElementById("filter-sort");
   // "Random": every game gets a random number once, so the order stays the same
   // while filtering and paging; picking "Random" again shuffles anew
@@ -2156,6 +2244,7 @@ async function initGamesPage() {
       search: searchInput ? searchInput.value.trim() : "",
       showNsfw: nsfwToggle ? nsfwToggle.checked : false,
       showGore: goreToggle ? goreToggle.checked : false,
+      hideBlack: hiddenBlack(),
     };
     FACETS.forEach(({ key }) => (f[key] = key === exceptKey ? new Set() : active[key]));
     return f;
@@ -2166,7 +2255,7 @@ async function initGamesPage() {
   }
 
   function hasActiveFilters() {
-    return !!(searchInput && searchInput.value.trim()) || activeFilterCount() > 0;
+    return !!(searchInput && searchInput.value.trim()) || activeFilterCount() > 0 || headsChanged();
   }
 
   /* --- Facet lists (checkboxes with counts) --- */
@@ -2275,6 +2364,8 @@ async function initGamesPage() {
   function clearAllFilters() {
     if (searchInput) searchInput.value = "";
     Object.values(active).forEach((s) => s.clear());
+    headsBox?.querySelectorAll("[data-heads]").forEach((c) => (c.checked = !HEADS_OFF.includes(c.dataset.heads)));
+    if (headsBox) saveSwitches();
     applyFilters();
   }
 
@@ -3179,7 +3270,8 @@ async function initAccountBookmarks() {
     const data = await fetch("/data/games.json").then((r) => r.json());
     const map = new Map(normalizeListData(data, "games").map((g) => [String(g.id), g]));
     const games = ids.map((id) => map.get(id)).filter(Boolean);
-    grid.innerHTML = games.map((g) => renderGameCard(g, { upcoming: g.status === "In Development" || g.status === UPCOMING_STATUS })).join("");
+    const mods = grid.innerHTML; // bookmarked mods, drawn by account.php
+    grid.innerHTML = games.map((g) => renderGameCard(g, { upcoming: g.status === "In Development" || g.status === UPCOMING_STATUS })).join("") + mods;
     bindGameCards(grid, map, null);
     initCarousels();
   } catch {

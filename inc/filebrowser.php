@@ -16,6 +16,14 @@
  *   FILEBROWSER_SOURCE       the source with the builds (default "home", as in /files/home/)
  *   FILEBROWSER_BUILDS_PATH  folder with the numbered build folders within the source (default /: the source itself)
  *   FILEBROWSER_TRASH_PATH   folder for removed builds (default /_removed)
+ *
+ * Mods have their own folder (a source of their own, e.g. "m") with their own
+ * numbers: fb_collection('mods') points everything below at it.
+ *   FILEBROWSER_MODS_SOURCE      the source with the mod builds (default: the user's source "m" or "mods")
+ *   FILEBROWSER_MODS_PATH        folder with the numbered mod folders within it (default /)
+ *   FILEBROWSER_MODS_TRASH_PATH  folder for removed mod builds (default /_removed)
+ *   MOD_BUILD_URL                the download link of a mod build, {id} = its number
+ *                                (default https://games.mare.by/m/{id}; see mod_build_url())
  */
 
 declare(strict_types=1);
@@ -39,8 +47,33 @@ function fb_source_name(string $set): string
     return str_contains($set, '/') ? basename(rtrim($set, '/')) : $set;
 }
 
+/** Which builds the functions below work on: 'games' (the default) or 'mods' */
+function fb_collection(?string $set = null): string
+{
+    static $current = 'games';
+    if ($set !== null) $current = $set === 'mods' ? 'mods' : 'games';
+    return $current;
+}
+
+/** The source with the mod builds: FILEBROWSER_MODS_SOURCE, or else the user's source "m" (or "mods"); '' when there's none */
+function fb_mods_source(): string
+{
+    $set = fb_source_name(env('FILEBROWSER_MODS_SOURCE'));
+    $have = fb_user_sources();
+    if ($set !== '') return !$have || in_array($set, $have, true) ? $set : '';
+    foreach (['m', 'mods'] as $n) if (in_array($n, $have, true)) return $n;
+    return '';
+}
+
+/** Can mod builds be uploaded? (the file server is set up, and has a folder for mods) */
+function fb_mods_enabled(): bool
+{
+    return fb_enabled() && fb_mods_source() !== '';
+}
+
 function fb_source(): string
 {
+    if (fb_collection() === 'mods') return fb_mods_source() ?: 'm';
     $set = fb_source_name(env('FILEBROWSER_SOURCE'));
     $have = fb_user_sources();
     // a FILEBROWSER_SOURCE the user doesn't have (e.g. "home" from before) is passed over
@@ -56,11 +89,13 @@ function fb_source(): string
  */
 function fb_builds_path(): string
 {
+    if (fb_collection() === 'mods') return rtrim('/' . trim(env('FILEBROWSER_MODS_PATH', '/'), '/'), '/');
     return rtrim('/' . trim(env('FILEBROWSER_BUILDS_PATH', '/'), '/'), '/');
 }
 
 function fb_trash_path(): string
 {
+    if (fb_collection() === 'mods') return rtrim('/' . trim(env('FILEBROWSER_MODS_TRASH_PATH', '/_removed'), '/'), '/');
     return rtrim('/' . trim(env('FILEBROWSER_TRASH_PATH', '/_removed'), '/'), '/');
 }
 

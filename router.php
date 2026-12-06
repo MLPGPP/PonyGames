@@ -23,6 +23,20 @@ if (preg_match('#^/(games|upcoming|resources|requests|bounties|about|rules|accou
     require __DIR__ . '/' . $m[1] . '.php';
     return true;
 }
+if ($path === '/mods') {
+    require __DIR__ . '/mods.php';
+    return true;
+}
+if (preg_match('#^/mods/([a-z0-9-]+)/?$#', $path, $m)) {
+    $_GET['base'] = $m[1];
+    require __DIR__ . '/mods.php';
+    return true;
+}
+if (preg_match('#^/mod/([^/]+)/?$#', $path, $m)) {
+    $_GET['slug'] = $m[1];
+    require __DIR__ . '/mod.php';
+    return true;
+}
 if (preg_match('#^/game/([^/]+)/?$#', $path, $m)) {
     $_GET['slug'] = $m[1];
     require __DIR__ . '/game.php';

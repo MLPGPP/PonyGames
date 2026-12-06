@@ -45,6 +45,16 @@ if ($secret === '' || !is_string($body['secret'] ?? null) || !hash_equals($secre
 if (isset($body['nextId']) && is_numeric($body['nextId'])) sheet_status_set(['next_id' => (int)$body['nextId']]);
 
 $who = 'Google Sheet' . (is_string($body['who'] ?? null) && $body['who'] !== '' ? ' (' . mb_substr($body['who'], 0, 80) . ')' : '');
+// an edit in the tab "mods": the pony mods (inc/mods_sheet.php)
+if (($body['tab'] ?? '') === 'mods') {
+    require_once __DIR__ . '/../inc/mods_sheet.php';
+    try {
+        reply(mods_sheet_apply($body, $who));
+    } catch (Throwable $ex) {
+        error_log('sheet -> mods: ' . $ex->getMessage());
+        reply(['ok' => false, 'error' => 'could not save on the site: ' . $ex->getMessage()], 500);
+    }
+}
 $keyOf = array_flip(SRC); // column name -> key
 $edited = [];
 foreach ((array)($body['edited'] ?? []) as $col) {

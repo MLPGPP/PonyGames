@@ -5,6 +5,7 @@
  *   GET /api/me.php -> { user: null, pending } or { user: {...}, bookmarks: [...], notifications, pending }
  *   notifications: { on: bell wanted, unread: number }
  *   pending: ids of games with a suggested change waiting for a moderator
+ *   filters: the member's saved filter switches {nsfw, gore, heads: {"gen ai": false…}}, or null
  * The first call after 9:00 (Amsterdam) also starts the daily summary emails
  * (inc/notify.php), after this answer went out.
  */
@@ -24,6 +25,8 @@ try {
     if ($u) {
         // the bell also shows up (even when turned off) for an unread message from the moderators
         $out['notifications'] = ['on' => (int)($u['notify_site'] ?? 1) === 1 || moderation_unread((int)$u['id']) > 0, 'unread' => notifications_unread((int)$u['id'])];
+        $f = json_decode((string)($u['filter_prefs'] ?? ''), true);
+        $out['filters'] = is_array($f) ? $f : null;
     }
     $out['pending'] = array_map('strval', array_keys(pending_game_edits())); // games with a change waiting for review
     echo json_encode($out, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

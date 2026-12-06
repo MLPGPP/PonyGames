@@ -4667,3 +4667,55 @@ body.gf-locked {
 .avatar-crop__zoom { display: flex; align-items: center; gap: 0.6rem; margin: 1rem auto 0; max-width: 280px; color: var(--color-text-muted); }
 .avatar-crop__zoom input { flex: 1; accent-color: var(--color-accent); }
 .avatar-crop__actions { display: flex; justify-content: center; gap: 0.6rem; margin-top: 1.1rem; }
+
+/* Pony mods for normal games (/mods, /mods/<game>, /mod/<id>): same cards and page layout as the games */
+.mods-page { padding-top: 0.5rem; }
+.mods-head { margin: 0.5rem 0 1.5rem; }
+.mods-head__title { margin: 0 0 0.35rem; font-size: clamp(1.6rem, 3vw, 2.2rem); }
+.mods-head__text { margin: 0; color: var(--color-text-muted); }
+.mods-grid { margin-bottom: 2.5rem; }
+.card--base { position: relative; }
+.card--base .card__title { font-size: 1.1rem; }
+.card--base .card__badge, .card--mod .card__badge { right: 0.6rem; }
+.status-badge--mod { background: #a78bfa; color: #1d1338; text-decoration: none; }
+.status-badge--mod:hover { filter: brightness(1.08); }
+/* /mods: the games that have pony mods, as a row of tiles above the list */
+.mods-games { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 0.75rem; margin: 0 0 1.25rem; }
+.mods-game { position: relative; display: grid; grid-template-columns: 56px 1fr; grid-template-rows: auto auto; column-gap: 0.7rem; align-items: center; padding: 0.55rem; border-radius: var(--radius-md); background: var(--color-bg-alt); border: 1px solid var(--color-border); color: inherit; text-decoration: none; transition: border-color var(--transition), transform var(--transition); }
+.mods-game:hover { border-color: var(--color-accent); transform: translateY(-2px); }
+.mods-game img { grid-row: 1 / 3; width: 56px; height: 56px; object-fit: cover; border-radius: 8px; background: var(--color-surface); }
+.mods-game__name { font-weight: 700; font-size: 0.95rem; align-self: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mods-game__count { font-size: 0.8rem; color: var(--color-text-muted); align-self: start; }
+.mods-page .games-main .breadcrumb { margin-bottom: 0.6rem; }
+@media (max-width: 640px) {
+  .mods-games { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 0.3rem; }
+  .mods-game { flex: 0 0 72%; scroll-snap-align: start; }
+}
+/* /mods: the games page (no filter panel) */
+.mods-page > .games-head { margin: 1.5rem 0 1.1rem; }
+.mods-page > .games-toolbar { margin-bottom: 1.4rem; }
+.gf__hint { margin: 0.2rem 0 0.4rem; font-size: 0.8rem; color: var(--color-text-muted); }
+
+/* ---------- a base game's info (mods): price, platforms, where to get it ---------- */
+.base-box { margin: 0.9rem 0 0.2rem; padding: 0.8rem 1rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-alt); max-width: 52rem; }
+.base-box__title { margin: 0 0 0.35rem; font-weight: 700; }
+.base-box__facts { margin: 0 0 0.4rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.5rem; color: var(--color-text-muted); font-size: 0.9rem; }
+.base-box__dot { opacity: 0.6; }
+.base-box__price, .base-price { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: rgba(127, 127, 127, 0.18); color: var(--color-text); }
+.base-box__price--free, .base-box__price--freemium, .base-price--free, .base-price--freemium { background: rgba(46, 160, 67, 0.2); color: #3fb950; }
+.base-box__price--paid, .base-box__price--subscription, .base-price--paid, .base-price--subscription { background: rgba(210, 153, 34, 0.2); color: #d29922; }
+.base-box__about { margin: 0 0 0.5rem; font-size: 0.92rem; line-height: 1.5; }
+.base-box__links { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.base-box__get { color: var(--color-text-muted); font-size: 0.9rem; }
+.base-box__link { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.3rem 0.7rem; border-radius: var(--radius-md); border: 1px solid var(--color-border); text-decoration: none; font-size: 0.88rem; font-weight: 600; color: var(--color-text); }
+.base-box__link:hover { border-color: var(--color-accent, #e94560); }
+.base-box--small { margin: 0.6rem 0 0.8rem; padding: 0.6rem 0.8rem; }
+.base-box--small .base-box__title { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-text-muted); font-weight: 600; }
+
+/* the "Show Anthro / Human / Gen AI…" switches (black tags) in the games filters */
+.gf__heads { display: flex; flex-direction: column; gap: 0.6rem; padding-top: 0.6rem; border-top: 1px solid var(--color-border); }
+.gf__heads[hidden] { display: none; }
+.gf__heads .nsfw-toggle + .nsfw-toggle { margin-top: 0; }
+/* on is the normal state here, so not in warning red: the colours of a black tag */
+.gf__heads .nsfw-toggle input:checked ~ .nsfw-toggle__track { background: #0a0a0d; border-color: #6b6b85; }
+.gf__heads .nsfw-toggle input:checked ~ .nsfw-toggle__label { color: var(--color-text); }

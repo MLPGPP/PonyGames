@@ -60,7 +60,7 @@ $prevTs = $prevFrom * 86400;
 $periodName = $oneDay !== null ? 'day' : STAT_PERIODS[$days];
 
 // one game (?game=332): the same page, but every number is about that game
-$games = all_games();
+$games = community_items(); // games and mods ("m<id>")
 $gameId = isset($_GET['game']) && isset($games[(string)$_GET['game']]) ? (string)$_GET['game'] : null;
 $game = $gameId !== null ? $games[$gameId] : null;
 /** this page's address with some of its settings changed (keeps the chosen game, period or day) */
@@ -91,8 +91,15 @@ $rows = function (string $sql, array $args = []) use ($pdo): array {
     return $st->fetchAll(PDO::FETCH_ASSOC);
 };
 
-// extra conditions when one game is chosen
-$pvF = $gameId !== null ? ' AND path = ' . $pdo->quote('/game/' . $gameId) : '';  // page_views
+/** The page_views path of a game ("/game/332") or a mod ("m3": "/mod/3") */
+function stats_page_path(string $id): string
+{
+    return preg_match('/^m(\d+)$/', $id, $m) ? '/mod/' . $m[1] : '/game/' . $id;
+}
+$isMod = fn(string $id): bool => (bool)preg_match('/^m\d+$/', $id);
+
+// extra conditions when one game (or mod) is chosen
+$pvF = $gameId !== null ? ' AND path = ' . $pdo->quote(stats_page_path($gameId)) : '';  // page_views
 $gF = $gameId !== null ? ' AND game_id = ' . $pdo->quote($gameId) : '';           // tables with a game_id
 
 /* ---------- headline numbers: this period vs. the one before ---------- */
@@ -168,10 +175,16 @@ $add = function (string $id, string $k, int $n) use (&$top) {
     $top[$id][$k] += $n;
 };
 foreach ($rows("SELECT substr(path, 7) id, SUM(hits) n FROM page_views WHERE day BETWEEN ? AND ? AND path LIKE '/game/%' GROUP BY path", [$from, $to]) as $r) $add((string)$r['id'], 'views', (int)$r['n']);
+foreach ($rows("SELECT 'm' || substr(path, 6) id, SUM(hits) n FROM page_views WHERE day BETWEEN ? AND ? AND path LIKE '/mod/%' GROUP BY path", [$from, $to]) as $r) $add((string)$r['id'], 'views', (int)$r['n']);
 foreach ($rows('SELECT game_id, kind, COUNT(*) n FROM game_clicks WHERE day BETWEEN ? AND ? GROUP BY game_id, kind', [$from, $to]) as $r) $add((string)$r['game_id'], (string)$r['kind'], (int)$r['n']);
 foreach ($rows('SELECT game_id, COUNT(*) n FROM likes WHERE created_at >= ? AND created_at < ? GROUP BY game_id', [$fromTs, $toTs]) as $r) $add((string)$r['game_id'], 'likes', (int)$r['n']);
 $top = array_filter($top, fn($t, $id) => isset($games[$id]), ARRAY_FILTER_USE_BOTH);
 uasort($top, fn($a, $b) => ($b['views'] + 3 * ($b['download'] + $b['play'])) <=> ($a['views'] + 3 * ($a['download'] + $a['play'])));
+// games and mods in their own tables
+$topLists = [
+    'games' => array_filter($top, fn($id) => !$isMod((string)$id), ARRAY_FILTER_USE_KEY),
+    'mods' => array_filter($top, fn($id) => $isMod((string)$id), ARRAY_FILTER_USE_KEY),
+];
 
 /* ---------- pages, sources, devices ---------- */
 $pages = $rows('SELECT path, COUNT(*) visits, SUM(hits) views FROM page_views WHERE day BETWEEN ? AND ? GROUP BY path ORDER BY views DESC LIMIT 15', [$from, $to]);
@@ -192,7 +205,8 @@ $deviceTotal = array_sum($deviceN);
 
 /* ---------- all time ---------- */
 $allTime = [
-    'games listed' => count($games),
+    'games listed' => count(array_filter(array_keys($games), fn($id) => !$isMod((string)$id))),
+    'mods listed' => count(array_filter(array_keys($games), fn($id) => $isMod((string)$id))),
     'accounts' => $one('SELECT COUNT(*) FROM users'),
     'downloads' => $one("SELECT COUNT(*) FROM game_clicks WHERE kind = 'download'"),
     'plays' => $one("SELECT COUNT(*) FROM game_clicks WHERE kind = 'play'"),
@@ -315,7 +329,11 @@ admin_nav('stats');
     <div class="stats__title">
       <a class="stats__back" href="<?= h(stats_url(['game' => null])) ?>">← All stats</a>
       <h2><?= h((string)$game['title']) ?></h2>
+<?php if ($isMod($gameId)): ?>
+      <span class="stats__links"><a href="<?= h(game_path($game)) ?>" target="_blank" rel="noopener">Open the mod page ↗</a> · <a href="mods.php?id=<?= h(urlencode(substr($gameId, 1))) ?>">Edit the mod</a></span>
+<?php else: ?>
       <span class="stats__links"><a href="/game/<?= h(urlencode($gameId)) ?>" target="_blank" rel="noopener">Open the game page ↗</a> · <a href="games.php?id=<?= h(urlencode($gameId)) ?>">Edit the game</a></span>
+<?php endif ?>
     </div>
 <?php else: ?>
     <div class="stats__title">
@@ -366,30 +384,33 @@ admin_nav('stats');
 <?php endif ?>
 
 <?php if (!$game): ?>
+<?php foreach (['games' => ['Games', 'game'], 'mods' => ['Mods', 'mod']] as $listKey => [$listName, $one1]): $list = $topLists[$listKey];
+    if ($listKey === 'mods' && !$list && !array_filter(array_keys($games), fn($id) => $isMod((string)$id))) continue; // no mods at all yet ?>
   <section class="panel">
-    <h3>Games<?= $top ? ' <span class="muted">(' . count($top) . ')</span>' : '' ?></h3>
-    <p class="muted stats__hint">Every game that was viewed, downloaded, played or liked<?= $oneDay !== null ? ' on this day' : ' in this period' ?>, busiest first. Click a game for its own charts.</p>
-<?php if (!$top): ?>
-    <p class="empty">No game was viewed, downloaded, played or liked <?= $oneDay !== null ? 'on this day' : 'in this period' ?>.</p>
+    <h3><?= $listName ?><?= $list ? ' <span class="muted">(' . count($list) . ')</span>' : '' ?></h3>
+    <p class="muted stats__hint">Every <?= $one1 ?> that was viewed, downloaded, played or liked<?= $oneDay !== null ? ' on this day' : ' in this period' ?>, busiest first. Click a <?= $one1 ?> for its own charts.</p>
+<?php if (!$list): ?>
+    <p class="empty">No <?= $one1 ?> was viewed, downloaded, played or liked <?= $oneDay !== null ? 'on this day' : 'in this period' ?>.</p>
 <?php else: ?>
     <div class="stats-search search">
-      <input type="search" placeholder="Search games…" aria-label="Search games" data-table-search="stats-games" autocomplete="off">
+      <input type="search" placeholder="Search <?= $listKey ?>…" aria-label="Search <?= $listKey ?>" data-table-search="stats-<?= $listKey ?>" autocomplete="off">
       <span class="muted stats-search__count" data-search-count></span>
     </div>
     <div class="stats-scroll">
-    <table class="list stats-table" id="stats-games">
-      <thead><tr><th>Game</th><th class="num">Page views</th><th class="num">Downloads</th><th class="num">Plays</th><th class="num">Likes</th></tr></thead>
+    <table class="list stats-table" id="stats-<?= $listKey ?>">
+      <thead><tr><th><?= ucfirst($one1) ?></th><th class="num">Page views</th><th class="num">Downloads</th><th class="num">Plays</th><th class="num">Likes</th></tr></thead>
       <tbody>
-<?php foreach ($top as $id => $t): ?>
-        <tr><td><a href="<?= h(stats_url(['game' => (string)$id])) ?>"><?= h(game_name($games, (string)$id)) ?></a> <a class="ext" href="/game/<?= h(urlencode((string)$id)) ?>" target="_blank" rel="noopener" title="Open the game page" aria-label="Open the game page of <?= h(game_name($games, (string)$id)) ?>">↗</a></td>
+<?php foreach ($list as $id => $t): ?>
+        <tr><td><a href="<?= h(stats_url(['game' => (string)$id])) ?>"><?= h(game_name($games, (string)$id)) ?></a> <a class="ext" href="<?= h(game_path($games[(string)$id])) ?>" target="_blank" rel="noopener" title="Open the <?= $one1 ?> page" aria-label="Open the <?= $one1 ?> page of <?= h(game_name($games, (string)$id)) ?>">↗</a></td>
           <td class="num"><?= number_format($t['views']) ?></td><td class="num"><?= number_format($t['download']) ?></td><td class="num"><?= number_format($t['play']) ?></td><td class="num"><?= number_format($t['likes']) ?></td></tr>
 <?php endforeach ?>
       </tbody>
     </table>
-    <p class="empty" data-search-empty hidden>No game matches that search.</p>
+    <p class="empty" data-search-empty hidden>No <?= $one1 ?> matches that search.</p>
     </div>
 <?php endif ?>
   </section>
+<?php endforeach ?>
 <?php endif ?>
 
   <div class="stats__cols">
@@ -402,8 +423,10 @@ admin_nav('stats');
       <table class="list stats-table">
         <thead><tr><th>Page</th><th class="num">Visits</th><th class="num">Views</th></tr></thead>
         <tbody>
-<?php foreach ($pages as $p): $path = (string)$p['path']; $isGame = preg_match('#^/game/(.+)$#', $path, $gm) && isset($games[$gm[1]]); ?>
-          <tr><td><?php if ($isGame): ?><a href="<?= h(stats_url(['game' => $gm[1]])) ?>"><?= h(game_name($games, $gm[1])) ?></a> <span class="muted">(game)</span><?php else: ?><a href="<?= h($path) ?>" target="_blank" rel="noopener"><?= h($path) ?></a><?php endif ?></td><td class="num"><?= number_format((int)$p['visits']) ?></td><td class="num"><?= number_format((int)$p['views']) ?></td></tr>
+<?php foreach ($pages as $p): $path = (string)$p['path'];
+    $pid = preg_match('#^/game/(.+)$#', $path, $gm) ? $gm[1] : (preg_match('#^/mod/(\d+)$#', $path, $gm) ? 'm' . $gm[1] : '');
+    $isGame = $pid !== '' && isset($games[$pid]); ?>
+          <tr><td><?php if ($isGame): ?><a href="<?= h(stats_url(['game' => $pid])) ?>"><?= h(game_name($games, $pid)) ?></a> <span class="muted">(<?= $isMod($pid) ? 'mod' : 'game' ?>)</span><?php else: ?><a href="<?= h($path) ?>" target="_blank" rel="noopener"><?= h($path) ?></a><?php endif ?></td><td class="num"><?= number_format((int)$p['visits']) ?></td><td class="num"><?= number_format((int)$p['views']) ?></td></tr>
 <?php endforeach ?>
         </tbody>
       </table>
@@ -411,7 +434,7 @@ admin_nav('stats');
     </section>
 <?php endif ?>
     <section class="panel">
-      <h3>Where visitors <?= $game ? 'of this game page ' : '' ?>come from</h3>
+      <h3>Where visitors <?= $game ? 'of this ' . ($isMod($gameId) ? 'mod' : 'game') . ' page ' : '' ?>come from</h3>
 <?php if (!$refsTotal): ?>
       <p class="empty">No visits <?= $oneDay !== null ? 'on this day' : 'in this period' ?>.</p>
 <?php else: ?>
@@ -447,7 +470,7 @@ admin_nav('stats');
   </div>
 
   <section class="panel">
-    <h3>All time<?= $game ? ' for this game' : '' ?></h3>
+    <h3>All time<?= $game ? ' for this ' . ($isMod($gameId) ? 'mod' : 'game') : '' ?></h3>
     <p class="alltime"><?php foreach ($allTime as $label => $n): ?><span><strong><?= number_format($n) ?></strong> <?= h($label) ?></span><?php endforeach ?><?php if ($game && (int)$rating['n']): ?><span><strong><?= number_format((float)$rating['avg'], 1) ?> ★</strong> average review</span><?php endif ?></p>
     <p class="muted">Page views have no cookie: the visitor is a hash of IP address and browser that changes every day, and only the referring site's name is kept. Bots aren't counted. Page views older than about a year are removed.</p>
   </section>

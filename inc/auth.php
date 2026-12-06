@@ -69,6 +69,35 @@ function user_session(bool $onlyIfExists = false): bool
     return true;
 }
 
+/**
+ * The saved filter switches {nsfw, gore, heads: {...}}, or null: a logged-in member's from the account
+ * (api/account.php "filters"), a visitor's from the browser session (cookie pg_filters, set by js/main.js,
+ * gone when the browser closes). The filter pages put them in the page (filter_prefs_attr()), so the
+ * switches are right at once.
+ */
+function user_filter_prefs(): ?array
+{
+    static $done = false, $prefs = null;
+    if ($done) return $prefs;
+    $done = true;
+    $u = current_user();
+    $f = json_decode($u ? (string)($u['filter_prefs'] ?? '') : mb_substr((string)($_COOKIE['pg_filters'] ?? ''), 0, 2000), true);
+    if (!is_array($f)) return null;
+    $heads = [];
+    foreach (array_slice((array)($f['heads'] ?? []), 0, 30, true) as $k => $on) {
+        $k = mb_strtolower(trim((string)$k));
+        if ($k !== '' && mb_strlen($k) <= 40) $heads[$k] = (bool)$on;
+    }
+    return $prefs = ['nsfw' => !empty($f['nsfw']), 'gore' => !empty($f['gore']), 'heads' => (object)$heads];
+}
+
+/** data-filter-prefs="…" for a filter form (read by js/main.js and js/mods.js), or '' */
+function filter_prefs_attr(): string
+{
+    $f = user_filter_prefs();
+    return $f === null ? '' : ' data-filter-prefs="' . htmlspecialchars(json_encode($f, JSON_UNESCAPED_UNICODE), ENT_QUOTES) . '"';
+}
+
 function current_user(): ?array
 {
     static $user = false;

@@ -88,7 +88,7 @@ function discord_send(string $channel, array $embed): void
 /** A game's name for a message (with a link when it's on the site). */
 function discord_game(string $gid): string
 {
-    $g = all_games()[$gid] ?? null;
+    $g = community_items()[$gid] ?? null;
     return $g ? '[' . discord_text((string)$g['title'], 100) . '](' . request_origin() . game_path($g) . ')' : 'game #' . $gid;
 }
 
@@ -169,7 +169,8 @@ function discord_submission_new(int $subId): void
         $st->execute([$subId]);
         if (!$s = $st->fetch()) return;
         $d = json_decode((string)$s['data'], true) ?: [];
-        $isEdit = $s['kind'] === 'edit';
+        $isEdit = $s['kind'] === 'edit' || $s['kind'] === 'modedit';
+        $isMod = $s['kind'] === 'mod' || $s['kind'] === 'modedit';
         $v = $d['values'] ?? [];
         if ($s['kind'] === 'resource') {
             $from = $s['member'] !== null ? (string)$s['member'] . ' (account)' : (($s['name'] ?? '') !== '' ? (string)$s['name'] : 'someone without an account');
@@ -197,13 +198,13 @@ function discord_submission_new(int $subId): void
         if (!empty($d['shots'])) $changes[] = 'pictures';
         $images = count($d['images'] ?? []) + count($d['imageUrls'] ?? []);
         discord_send('submissions', [
-            'title' => $isEdit ? '✏️ New correction: ' . discord_game_title((string)$s['game_id'])
-                               : '🎮 New game submitted: ' . (string)($v['title'] ?? 'untitled'),
+            'title' => $isEdit ? '✏️ New correction' . ($isMod ? ' for a mod' : '') . ': ' . discord_game_title((string)$s['game_id'])
+                               : ($isMod ? '🧱 New mod submitted: ' . (string)($v['title'] ?? 'untitled') . ' (' . (string)($v['base'] ?? '?') . ')' : '🎮 New game submitted: ' . (string)($v['title'] ?? 'untitled')),
             'url' => discord_admin_url('view=submission&id=' . $subId),
             'color' => DISCORD_COLORS['new'],
             'description' => discord_quote((string)($s['note'] ?? '')),
             'fields' => [
-                $isEdit ? ['Game', discord_game((string)$s['game_id']), true] : ['Made by', implode(', ', (array)($v['authors'] ?? [])), true],
+                $isEdit ? [$isMod ? 'Mod' : 'Game', discord_game((string)$s['game_id']), true] : ['Made by', implode(', ', (array)($v['authors'] ?? [])), true],
                 ['From', $from, true],
                 $isEdit ? ['Changes', $changes ? implode(', ', $changes) : 'only a note', true] : ['Status', trim((string)($v['status'] ?? '') . ' ' . (string)($v['releaseDate'] ?? '')), true],
                 ['Pictures', $images ? (string)$images : '', true],
@@ -217,7 +218,7 @@ function discord_submission_new(int $subId): void
 
 function discord_game_title(string $gid): string
 {
-    return (string)(all_games()[$gid]['title'] ?? 'game #' . $gid);
+    return (string)(community_items()[$gid]['title'] ?? 'game #' . $gid);
 }
 
 /**
@@ -227,7 +228,7 @@ function discord_game_title(string $gid): string
 function discord_submission_done(int $subId, array $info): void
 {
     if (discord_webhook('submissions') === '') return;
-    $what = $info['edit'] ? 'Correction' : (!empty($info['resource']) ? 'Resource' : 'Game');
+    $what = $info['edit'] ? 'Correction' : (!empty($info['resource']) ? 'Resource' : (!empty($info['mod']) ? 'Mod' : 'Game'));
     discord_send('submissions', [
         'title' => ($info['accepted'] ? '✅ ' . $what . ' accepted: ' : '❌ ' . $what . ' rejected: ') . $info['name'],
         'url' => discord_admin_url('view=submission&id=' . $subId),

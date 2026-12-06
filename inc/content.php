@@ -22,6 +22,8 @@ const CONTENT_FILES = [
     'jams' => ['file' => 'data/jams.json', 'indent' => 2, 'flags' => JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE],
     'jam-config' => ['file' => 'data/jam-config.json', 'indent' => 2, 'flags' => JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE],
     'posts' => ['file' => 'data/posts.json', 'indent' => 2, 'flags' => JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE],
+    // pony mods for normal games (/mods), with their own ids (inc/mods.php)
+    'mods' => ['file' => 'data/mods.json', 'indent' => 2, 'flags' => JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE],
 ];
 const BACKUPS_KEPT = 3; // how many saves per file can be rolled back
 const GAME_STATUSES = ['Released', 'In Development', 'Upcoming', 'Cancelled'];
@@ -138,6 +140,11 @@ function save_content(string $which, array $data, string $what, array $shots = [
             sheet_sync_later((array)(json_decode($before, true)['games'] ?? []), (array)($data['games'] ?? []), empty($GLOBALS['SKIP_SHEET_SYNC']));
             // tell members about changes to games they bookmarked (inc/notify.php)
             notify_game_updates((array)(json_decode($before, true)['games'] ?? []), (array)($data['games'] ?? []));
+        }
+        if ($which === 'mods') {
+            // the tab "mods" of the Google Sheet (inc/mods_sheet.php)
+            require_once __DIR__ . '/mods_sheet.php';
+            mods_sheet_later();
         }
         if ($which === 'games') {
             // picture backups that no rollback can use anymore (also the ones from before this existed)
@@ -272,18 +279,30 @@ function game_from_post(array $p, array $old): array
     $g['shortDescription'] = game_short_description($g['fullDescription'], $t('shortDescription'));
 
     $tags = [];
+    // the ticked chips (tag_chip[<type>][]: the tags that are in use), then the rows; a tag only once
+    foreach ((array)($p['tag_chip'] ?? []) as $type => $labels) {
+        if (!in_array($type, GAME_TAG_TYPES, true)) continue;
+        foreach ((array)$labels as $label) if (($label = trim((string)$label)) !== '') $tags[] = ['label' => $label, 'type' => $type];
+    }
     foreach ((array)($p['tag_label'] ?? []) as $i => $label) {
         $label = trim((string)$label);
         if ($label === '') continue;
         $type = (string)($p['tag_type'][$i] ?? 'Other');
+        if (in_array(mb_strtolower($label), array_map(fn($x) => mb_strtolower($x['label']), $tags), true)) continue;
         $tags[] = ['label' => $label, 'type' => in_array($type, GAME_TAG_TYPES, true) ? $type : 'Other'];
+    }
+    // the warning switches of admin/games.php: NSFW and Gore (warning tags, they blur the pictures)
+    if (!empty($p['warn_form'])) {
+        $tags = array_values(array_filter($tags, fn($x) => !in_array(mb_strtolower($x['label']), ['nsfw', 'gore'], true)));
+        if (!empty($p['warn_nsfw'])) $tags[] = ['label' => 'NSFW', 'type' => 'warning'];
+        if (!empty($p['warn_gore'])) $tags[] = ['label' => 'Gore', 'type' => 'warning'];
     }
     $g['tags'] = $tags;
     $chars = array_values(array_unique(array_merge((array)($p['characters'] ?? []), lines(str_replace(',', "\n", $t('characters_extra'))))));
     $g['characters'] = $chars ?: ['Unknown'];
     $g['playtime'] = $t('playtime') ?: 'Unknown';
     $g['status'] = in_array($p['status'] ?? '', GAME_STATUSES, true) ? $p['status'] : 'Released';
-    $g['engine'] = $t('engine') ?: 'Unknown';
+    $g['engine'] = ($t('engine') === 'other' ? $t('engine_other') : $t('engine')) ?: 'Unknown'; // "Something else…" in admin/games.php
     $g['platforms'] = array_values(array_unique(array_merge((array)($p['platforms'] ?? []), lines($t('platforms_extra')))));
     $g['url'] = $t('url');
     $g['releaseDate'] = $t('releaseDate');

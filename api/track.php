@@ -28,12 +28,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || ($_SERVER['HTTP_X_REQUESTED
 $in = json_decode((string)file_get_contents('php://input'), true);
 $kind = is_array($in) ? (string)($in['kind'] ?? '') : '';
 
-/** "/game/332-drifter" -> "/game/332", "/games.html" -> "/games", "/index.html" -> "/"; null for anything odd */
+/** "/game/332-drifter" -> "/game/332", "/mod/3-x" -> "/mod/3", "/games.html" -> "/games", "/index.html" -> "/"; null for anything odd */
 function view_path(string $p): ?string
 {
     $p = (string)parse_url($p, PHP_URL_PATH);
     if ($p === '' || $p[0] !== '/' || strlen($p) > 120 || !preg_match('#^[A-Za-z0-9_./-]+$#', $p)) return null;
     if (preg_match('#^/game/(\d+)#', $p, $m)) return '/game/' . $m[1];
+    if (preg_match('#^/mod/(\d+)#', $p, $m)) return '/mod/' . $m[1]; // a mod's page
     return clean_path($p); // the old addresses with .html/.php count as the page itself
 }
 
@@ -85,7 +86,7 @@ try {
         exit;
     }
 
-    $game = is_array($in) ? find_public_game((string)($in['game'] ?? '')) : null;
+    $game = is_array($in) ? find_public_item((string)($in['game'] ?? '')) : null;
     if (!$game || !in_array($kind, ['download', 'play'], true)) {
         http_response_code(400);
         exit;

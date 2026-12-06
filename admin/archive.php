@@ -13,6 +13,7 @@ declare(strict_types=1);
 require __DIR__ . '/../inc/screenshots.php'; // content.php
 require __DIR__ . '/../inc/admin_ui.php';
 require_once __DIR__ . '/../inc/archive_files.php';
+require_once __DIR__ . '/../inc/mods.php'; // mod builds (their own folder)
 
 $csrf = admin_require();
 $view = in_array($_GET['view'] ?? '', ['trash', 'check'], true) ? $_GET['view'] : 'builds';
@@ -176,6 +177,37 @@ if ($view === 'builds') {
         [$next, $why] = fb_next_build_id_why(array_values(all_games()));
         return ['ok', 'a new upload gets build id ' . $next . ($why !== '' ? ' · ' . $why : '')];
     });
+    // mod builds: their own folder and numbers (inc/filebrowser.php fb_collection('mods'))
+    $check('File server: mods folder', function () {
+        if (!fb_enabled()) return ['warn', 'not set up'];
+        if (!fb_mods_enabled()) return ['warn', 'No mods folder yet: the FileBrowser user has the sources "' . implode('", "', fb_user_sources()) . '", none called "m" or "mods". Add the mods folder as a source for this user (or set FILEBROWSER_MODS_SOURCE in .env). Until then mods can only have links, no uploads.'];
+        fb_collection('mods');
+        try {
+            $ids = fb_numbered_folders(fb_builds_path());
+            $trash = fb_numbered_folders(fb_trash_path());
+            return ['ok', 'source "' . fb_source() . '" ' . fb_show_path(fb_builds_path()) . ' · ' . count($ids) . ' numbered folders' . ($ids ? ' (highest ' . max($ids) . ')' : '')
+                . ' · trash ' . fb_show_path(fb_trash_path()) . ': ' . count($trash) . ' folders'];
+        } finally {
+            fb_collection('games');
+        }
+    });
+    $check('Next mod build number', function () {
+        if (!fb_mods_enabled()) return ['warn', 'no mods folder yet'];
+        fb_collection('mods');
+        try {
+            [$next, $why] = fb_next_build_id_why(array_values(all_mods()));
+            return ['ok', 'a new mod upload gets number ' . $next . ($why !== '' ? ' · ' . str_replace('build id', 'number', $why) : '')];
+        } finally {
+            fb_collection('games');
+        }
+    });
+    $check('Mod download link', function () {
+        $set = env('MOD_BUILD_URL') !== '';
+        $n = 0;
+        foreach (all_mods() as $m) foreach ((array)($m['downloads'] ?? []) as $d) if (!empty($d['build'])) $n++;
+        return [$set ? 'ok' : 'warn', mod_build_url('<nr>') . ($set ? ' (MOD_BUILD_URL in .env)' : ' (the default: set MOD_BUILD_URL in .env once the server serves the mods folder)')
+            . ' · ' . $n . ' mod download' . ($n === 1 ? '' : 's') . ' in the archive'];
+    });
     if (function_exists('sheet_sync_enabled') && sheet_sync_enabled()) {
         $check('Google Sheet script', function () {
             $r = sheet_post(['action' => 'nextId'], 20);
@@ -305,7 +337,7 @@ admin_nav('archive');
     <span class="muted" data-check-probe-result>Checks that Cloudflare, nginx (client_max_body_size) and PHP let a whole piece through. Nothing is kept.</span></p>
 <?php if ($canManage): ?>
   <p><button type="button" data-check-selftest<?= fb_enabled() ? '' : ' disabled' ?>>Write a test file on the file server</button>
-    <span class="muted" data-check-selftest-result>Makes a folder in <?= h(fb_trash_path()) ?>, uploads 200 KB in 2 pieces, checks the MD5, writes a hash file and deletes it all again.</span></p>
+    <span class="muted" data-check-selftest-result>Makes a folder in <?= h(fb_trash_path()) ?>, uploads 200 KB in 2 pieces, checks the MD5, writes a hash file and deletes it all again<?= fb_mods_enabled() ? '; then the same small test in the mods folder' : '' ?>.</span></p>
   <ol class="check-steps" data-check-steps hidden></ol>
 <?php endif ?>
 <?php else: ?>
@@ -350,5 +382,5 @@ admin_nav('archive');
 <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=16"></script>
+<script src="admin.js?v=19"></script>
 </body></html>

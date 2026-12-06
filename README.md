@@ -719,6 +719,30 @@ to `.env`:
 
 Without these two settings nothing is sent. PHP needs the curl extension.
 
+## Pony mods (/mods)
+
+Pony mods for normal games are their own collection: `data/mods.json`
+(`inc/mods.php`), with their own ids (1, 2, 3…), pictures in `sm/<mod id>/`,
+edited in /admin/ → Mods.
+
+- `/mods`: every game that has pony mods (search a game or a mod, sort).
+- `/mods/<game>`: its mods, with filters (requires, game version, tags,
+  NSFW), search and sort, like the games list (`js/mods.js`).
+- `/mod/<id>-<slug>`: a mod's page, laid out like a game's page.
+
+nginx: `mods` in the page rewrite, plus `/mods/<game>` → `mods.php?base=…` and
+`/mod/<id>` → `mod.php?slug=…` (see `deploy/nginx-ponygames.conf`).
+
+**Google Sheet, tab "mods"** (`inc/mods_sheet.php`, same script as "source"):
+one row per download, the mod's own info (name, base game, game version,
+requires, creator(s), mod page, descriptions, install, tags, dates, hidden) in
+every row of that mod, column A its id (a plain number).
+- Site → sheet: after every change of `mods.json` the tab is written again
+  (and with "↻ Send to the sheet" in /admin/mods.php; the script makes the tab).
+- Sheet → site: an edit goes to the site at once. A mod's own info edited in
+  one row is copied to its other rows. A new row with a name and no id becomes
+  a new mod; its id is written in column A. Deleting rows deletes nothing.
+
 ## Deploying
 
 Hosting is uploaded manually, there's no CI: zip the repo contents

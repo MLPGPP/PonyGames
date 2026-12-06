@@ -77,13 +77,15 @@ document.addEventListener("submit", (e) => {
   if (btn) setTimeout(() => { btn.disabled = true; btn.textContent = form.dataset.busy; });
 });
 
-// games: upload a build to the archive's file server, piece by piece (admin/builds.php)
+// games and mods: upload a build to the archive's file server, piece by piece (admin/builds.php)
 (() => {
   const rows = document.querySelector("[data-builds-game]");
   if (!rows) return;
   const game = rows.dataset.buildsGame;
   const csrf = rows.dataset.csrf;
+  const collection = rows.dataset.buildsCollection || "games"; // "mods": the mods folder, with its own numbers
   const call = async (action, body, headers = {}) => {
+    if (!(body instanceof Blob)) body = { ...(body || {}), collection };
     const res = await fetch(`builds.php?action=${action}`, {
       method: "POST",
       headers: { "X-CSRF": csrf, ...(body instanceof Blob ? {} : { "Content-Type": "application/json" }), ...headers },
@@ -190,8 +192,10 @@ document.addEventListener("submit", (e) => {
       const fin = await call("finish", { token, md5: mine, size: file.size });
       token = null;
       row.querySelector('[name="dl_build[]"]').value = fin.build;
-      row.querySelector('[name="dl_url[]"]').value = "";
+      row.querySelector('[name="dl_url[]"]').value = collection === "mods" ? fin.url : ""; // a game's link is made from its build id
       row.querySelector('[name="dl_md5[]"]').value = fin.md5;
+      const via = row.querySelector('[name="dl_distributor[]"]'); // a mod: it's now handed out by the archive
+      if (via) via.value = "Archive";
       if (!fin.replaced) row.querySelector("[data-build-remove]")?.remove(); // that was the row's old build
       let flashText = fin.flashNote ? ` ⚠ ${fin.flashNote}` : "";
       if (fin.flash) {
@@ -216,7 +220,7 @@ document.addEventListener("submit", (e) => {
       }
       set((fin.replaced
         ? `✓ Build ${fin.build} now has ${fin.file} (the old file is deleted), MD5 ${fin.md5} checked: it arrived whole. Save the game.`
-        : `✓ Uploaded as build ${fin.build} (${fin.file}), MD5 ${fin.md5} checked: it arrived whole. Save the game to put it on the site.`) + flashText);
+        : `✓ Uploaded as build ${fin.build} (${fin.file}), MD5 ${fin.md5} checked: it arrived whole. Save the ${collection === "mods" ? "mod" : "game"} to put it on the site.`) + flashText);
       status.classList.remove("muted");
     } catch (err) {
       if (token) { try { await call("abort", { token }); } catch { /* the folder stays; harmless */ } }
@@ -240,6 +244,19 @@ document.addEventListener("submit", (e) => {
         upload(row, pick.files[0]);
       });
       pick.click();
+      return;
+    }
+    const purge = e.target.closest("[data-build-purge]");
+    if (purge) {
+      if (!window.confirm(`Delete build ${purge.dataset.build} for good?\n\nIts folder is deleted from the file server and can't be restored. Its number is never given out again.`)) return;
+      purge.disabled = true;
+      try {
+        await call("purge", { trash: purge.dataset.buildPurge, game, build: purge.dataset.build });
+        window.location.reload();
+      } catch (err) {
+        purge.disabled = false;
+        window.alert(err.message);
+      }
       return;
     }
     const rm = e.target.closest("[data-build-remove], [data-build-restore]");
@@ -400,5 +417,27 @@ document.addEventListener("submit", (e) => {
     } finally {
       self.disabled = false;
     }
+  });
+})();
+
+/* Mods (admin/mods.php): the platform ticks of a download row go into its hidden dl_os[] (one value per row, like the other fields) */
+document.addEventListener("change", function (e) {
+  var box = e.target.closest && e.target.closest(".dlrow__os");
+  if (!box || !e.target.hasAttribute("data-os")) return;
+  var picked = Array.prototype.filter.call(box.querySelectorAll("[data-os]"), function (c) { return c.checked; }).map(function (c) { return c.value; });
+  box.querySelector('input[type="hidden"]').value = picked.join(",");
+});
+
+// a <select data-other-select> with "Something else…" (value "other") shows the field after it (data-other-field)
+(() => {
+  document.querySelectorAll("select[data-other-select]").forEach((sel) => {
+    const field = sel.closest("label")?.nextElementSibling;
+    if (!field || !field.hasAttribute("data-other-field")) return;
+    const sync = () => {
+      field.hidden = sel.value !== "other";
+      if (!field.hidden) field.querySelector("input")?.focus();
+    };
+    sel.addEventListener("change", sync);
+    field.hidden = sel.value !== "other";
   });
 })();

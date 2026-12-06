@@ -63,7 +63,7 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
 try {
     if ($method === 'GET') {
-        $game = find_public_game($_GET['game'] ?? '');
+        $game = find_public_item($_GET['game'] ?? '');
         if (!$game) fail('Unknown game', 404);
         $gid = (string)$game['id'];
         $account = current_user();
@@ -143,7 +143,7 @@ try {
         ] + community_summary((string)$own['game_id']));
     }
 
-    $game = find_public_game($in['game'] ?? '');
+    $game = find_public_item($in['game'] ?? '');
     if (!$game) fail('Unknown game', 404);
     $gid = (string)$game['id'];
 

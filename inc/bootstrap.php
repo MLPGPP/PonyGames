@@ -137,6 +137,32 @@ function find_game($id): ?array
     return $games[(string)$id] ?? null;
 }
 
+/**
+ * Everything people can like, review, bookmark and discuss: the games (keyed by
+ * their id) and the pony mods (data/mods.json), keyed "m<id>". A mod's entry
+ * has 'id' => "m<id>" and 'modId', so game_path() gives its /mod/ page and the
+ * community tables (likes, posts, user_bookmarks, game_clicks…) just use "m<id>".
+ */
+function community_items(): array
+{
+    static $items = null;
+    if ($items !== null) return $items;
+    $items = all_games();
+    $raw = is_file(ROOT . '/data/mods.json') ? json_decode((string)file_get_contents(ROOT . '/data/mods.json'), true) : null;
+    foreach ((array)($raw['mods'] ?? []) as $m) {
+        if (!is_array($m) || !isset($m['id'])) continue;
+        $items['m' . $m['id']] = ['id' => 'm' . $m['id'], 'modId' => $m['id']] + $m;
+    }
+    return $items;
+}
+
+/** A game or mod ("m<id>") visitors may see, or null */
+function find_public_item($id): ?array
+{
+    $it = community_items()[(string)$id] ?? null;
+    return $it && empty($it['hidden']) ? $it : null;
+}
+
 /** One of the site's "no picture yet" images, always the same one for a game. */
 function game_placeholder($id): string
 {
@@ -209,6 +235,7 @@ function slugify(string $title): string
 function game_path(array $g): string
 {
     $slug = slugify((string)($g['title'] ?? ''));
+    if (isset($g['modId'])) return '/mod/' . $g['modId'] . ($slug !== '' ? '-' . $slug : ''); // a mod (community_items())
     return '/game/' . $g['id'] . ($slug !== '' ? '-' . $slug : '');
 }
 
@@ -503,6 +530,8 @@ function db(): PDO
     if (!in_array('notify_email', $cols, true)) $pdo->exec('ALTER TABLE users ADD COLUMN notify_email INTEGER NOT NULL DEFAULT 1');
     if (!in_array('notify_updates', $cols, true)) $pdo->exec('ALTER TABLE users ADD COLUMN notify_updates INTEGER NOT NULL DEFAULT 1');
     if (!in_array('notify_replies', $cols, true)) $pdo->exec('ALTER TABLE users ADD COLUMN notify_replies INTEGER NOT NULL DEFAULT 1');
+    // the switches of the game filters (Show NSFW, Show Gore, Show Anthro…), JSON (api/account.php action "filters")
+    if (!in_array('filter_prefs', $cols, true)) $pdo->exec("ALTER TABLE users ADD COLUMN filter_prefs TEXT NOT NULL DEFAULT ''");
     $pdo->exec('CREATE TABLE IF NOT EXISTS notifications (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
@@ -669,7 +698,7 @@ function pending_game_edits(): array
     if ($cache !== null) return $cache;
     $cache = [];
     try {
-        foreach (db()->query("SELECT game_id, COUNT(*) AS n FROM submissions WHERE kind = 'edit' AND status = 'open' AND game_id IS NOT NULL GROUP BY game_id") as $r) {
+        foreach (db()->query("SELECT game_id, COUNT(*) AS n FROM submissions WHERE kind IN ('edit', 'modedit') AND status = 'open' AND game_id IS NOT NULL GROUP BY game_id") as $r) {
             $cache[(string)$r['game_id']] = (int)$r['n'];
         }
     } catch (Throwable $e) {

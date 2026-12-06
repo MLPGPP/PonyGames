@@ -4,6 +4,8 @@
  *   POST { action: "bookmark", game, on: true|false }  -> { bookmarks: [...] }
  *   POST { action: "merge-bookmarks", games: [...] }    -> { bookmarks: [...] }
  *        (bookmarks made before logging in are added to the account)
+ *   POST { action: "filters", nsfw, gore, heads: {"anthro": true, "gen ai": false} } -> { ok }
+ *        (the switches of the game filters, kept with the account)
  */
 
 declare(strict_types=1);
@@ -29,14 +31,25 @@ try {
     }
     $u = current_user();
     if (!$u) reply(['error' => 'Please log in first.'], 401);
-    if (!user_verified($u)) reply(['error' => NEED_CONFIRM_MESSAGE], 403);
     $uid = (int)$u['id'];
     $in = json_decode((string)file_get_contents('php://input'), true);
     if (!is_array($in)) reply(['error' => 'Bad request'], 400);
     if (!rate_ok('account-api', 120, 600)) reply(['error' => 'Slow down a little, pony!'], 429);
+    if (($in['action'] ?? '') === 'filters') {
+        // the filter switches: also for accounts that haven't confirmed their email yet
+        $heads = [];
+        foreach (array_slice((array)($in['heads'] ?? []), 0, 30, true) as $k => $on) {
+            $k = mb_strtolower(trim((string)$k));
+            if ($k !== '' && mb_strlen($k) <= 40) $heads[$k] = (bool)$on;
+        }
+        $prefs = ['nsfw' => !empty($in['nsfw']), 'gore' => !empty($in['gore']), 'heads' => (object)$heads];
+        db()->prepare('UPDATE users SET filter_prefs = ? WHERE id = ?')->execute([json_encode($prefs, JSON_UNESCAPED_UNICODE), $uid]);
+        reply(['ok' => true]);
+    }
+    if (!user_verified($u)) reply(['error' => NEED_CONFIRM_MESSAGE], 403);
 
     $pdo = db();
-    $games = all_games();
+    $games = community_items(); // games and mods ("m<id>")
     $add = $pdo->prepare('INSERT OR IGNORE INTO user_bookmarks (user_id, game_id, created_at) VALUES (?, ?, ?)');
 
     switch ($in['action'] ?? '') {

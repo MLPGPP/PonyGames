@@ -1,5 +1,8 @@
 <?php
-/** Submit a new game, correct the info of a game that's already listed, or submit a resource (?resource). */
+/**
+ * Submit a new game, correct the info of a game that's already listed, or submit a resource (?resource).
+ * Pony mods: ?mod (a new one) and ?mod-fix[=<id>] (correct one), js/submit-mod.js.
+ */
 
 declare(strict_types=1);
 require __DIR__ . '/inc/submissions.php';
@@ -8,6 +11,11 @@ require __DIR__ . '/inc/layout.php';
 $me = current_user();
 $editGame = isset($_GET['edit']) ? find_public_game($_GET['edit']) : null;
 $mode = ($editGame || isset($_GET['fix'])) ? 'fix' : (isset($_GET['resource']) ? 'resource' : 'new');
+if (isset($_GET['mod']) || isset($_GET['mod-fix'])) {
+    require_once __DIR__ . '/inc/mod_submissions.php';
+    $mode = isset($_GET['mod-fix']) ? 'modfix' : 'mod';
+    $editMod = $mode === 'modfix' && $_GET['mod-fix'] !== '' ? find_public_mod((string)$_GET['mod-fix']) : null;
+}
 $known = known_tags();
 
 /** A row of checkbox chips. */
@@ -20,20 +28,29 @@ function chips(string $name, array $options, array $labels = []): string
     return $out . '</div>';
 }
 
+$isMod = $mode === 'mod' || $mode === 'modfix';
 render_page_start(
-    $mode === 'fix' ? ($editGame ? 'Fix info: ' . $editGame['title'] : 'Fix game info') : ($mode === 'resource' ? 'Submit a resource' : 'Submit a game'),
-    '',
+    $mode === 'fix' ? ($editGame ? 'Fix info: ' . $editGame['title'] : 'Fix game info')
+        : ($mode === 'modfix' ? (!empty($editMod) ? 'Fix mod info: ' . $editMod['title'] : 'Fix mod info')
+        : ($mode === 'mod' ? 'Submit a pony mod' : ($mode === 'resource' ? 'Submit a resource' : 'Submit a game'))),
+    $isMod ? 'games' : '',
     $mode === 'resource' ? 'Share free sprites, music, sounds or other assets with every pony making games.'
-        : 'Add a pony fan game to Pony Games, or correct the info of a game that is already listed.',
-    $mode === 'fix'
+        : ($isMod ? 'Add a pony mod for a normal game to Pony Games, or correct the info of a mod that is already listed.'
+        : 'Add a pony fan game to Pony Games, or correct the info of a game that is already listed.'),
+    $mode === 'fix' || $mode === 'modfix'
 );
 ?>
   <main class="container submit-page">
     <header class="submit-hero">
       <p class="submit-hero__kicker"><?= $mode === 'resource' ? 'Share with the herd' : 'Help the herd' ?></p>
-      <h1 class="page-title submit-hero__title"><?= ['fix' => 'Fix game info', 'resource' => 'Submit a resource', 'new' => 'Submit a game'][$mode] ?></h1>
+      <h1 class="page-title submit-hero__title"><?= ['fix' => 'Fix game info', 'resource' => 'Submit a resource', 'new' => 'Submit a game', 'mod' => 'Submit a pony mod', 'modfix' => 'Fix mod info'][$mode] ?></h1>
       <p class="submit-hero__lead">
-        <?php if ($mode === 'resource'): ?>
+        <?php if ($mode === 'mod'): ?>
+          Made a mod that brings ponies into any game, or found one that's missing?
+          Tell us about it. A moderator checks every mod before it shows up under <a href="/mods">Mods</a>.
+        <?php elseif ($mode === 'modfix'): ?>
+          Spotted a wrong version, a dead link or a missing picture? Correct it below. A moderator checks every change before it goes live.
+        <?php elseif ($mode === 'resource'): ?>
           Made sprites, music, sounds or other assets that others may use in their games? Share them here.
           A moderator checks every resource before it shows up under <a href="/resources">Resources</a>.
         <?php elseif ($mode === 'fix'): ?>
@@ -43,7 +60,14 @@ render_page_start(
           usually within a few days.
         <?php endif ?>
       </p>
-<?php if ($mode !== 'resource'): // resources are something else: no tabs there, and no resource tab here ?>
+<?php if ($isMod): ?>
+      <nav class="submit-tabs" aria-label="What do you want to do?">
+        <a href="/submit?mod" class="submit-tab<?= $mode === 'mod' ? ' is-active' : '' ?>"<?= $mode === 'mod' ? ' aria-current="page"' : '' ?>>
+          <span aria-hidden="true">＋</span> Add a new mod</a>
+        <a href="/submit?mod-fix" class="submit-tab<?= $mode === 'modfix' ? ' is-active' : '' ?>"<?= $mode === 'modfix' ? ' aria-current="page"' : '' ?>>
+          <span aria-hidden="true">✎</span> Fix mod info</a>
+      </nav>
+<?php elseif ($mode !== 'resource'): // resources are something else: no tabs there, and no resource tab here ?>
       <nav class="submit-tabs" aria-label="What do you want to do?">
         <a href="/submit" class="submit-tab<?= $mode === 'new' ? ' is-active' : '' ?>"<?= $mode === 'new' ? ' aria-current="page"' : '' ?>>
           <span aria-hidden="true">＋</span> Add a new game</a>
@@ -56,7 +80,178 @@ render_page_start(
 <?php endif ?>
     </header>
 
-<?php if ($mode === 'resource'):
+<?php if ($isMod):
+    // every public mod, for the picker and to fill in the form of a correction
+    $modList = [];
+    foreach (public_mods() as $pm) {
+        $modList[] = ['id' => (int)$pm['id'], 'title' => (string)$pm['title'], 'base' => (string)($pm['base'] ?? ''),
+            'authors' => implode(', ', game_authors($pm)), 'image' => mod_images($pm)[0], 'path' => mod_path($pm),
+            'values' => mod_form_values($pm), 'shots' => array_map(fn($p) => ['path' => $p, 'managed' => (bool)folder_shot_parts(MOD_SHOT_FOLDER, $p)], mod_shots($pm))];
+    }
+    $baseNames = array_values(array_unique(array_filter(array_map(fn($m) => trim((string)($m['base'] ?? '')), all_mods()))));
+    sort($baseNames, SORT_FLAG_CASE | SORT_STRING); ?>
+<?php if ($mode === 'modfix'): ?>
+    <section class="submit-card game-picker" id="mod-picker"<?= !empty($editMod) ? ' hidden' : '' ?>>
+      <h2 class="submit-card__title">Which mod?</h2>
+      <label class="post-form__field"><span class="visually-hidden">Search for a mod</span>
+        <input type="search" id="mod-picker-search" placeholder="Type a mod, game or maker…" autocomplete="off" aria-controls="mod-picker-results">
+      </label>
+      <ul id="mod-picker-results" class="game-picker__results" role="listbox" aria-label="Mods"></ul>
+    </section>
+<?php endif ?>
+    <form id="mod-form" class="submit-form" data-mode="<?= $mode ?>" data-edit="<?= !empty($editMod) ? (int)$editMod['id'] : '' ?>"
+          data-mods="<?= h(json_encode($modList, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) ?>"
+          enctype="multipart/form-data" novalidate<?= $mode === 'modfix' && empty($editMod) ? ' hidden' : '' ?>>
+      <input type="hidden" name="kind" value="<?= $mode === 'modfix' ? 'modedit' : 'mod' ?>">
+      <input type="hidden" name="mod" value="<?= !empty($editMod) ? (int)$editMod['id'] : '' ?>">
+<?php if ($mode === 'modfix'): ?>
+      <section class="submit-card submit-card--picked">
+        <div class="picked-game" id="picked-mod"></div>
+        <label class="post-form__field">What's wrong? <span class="field-hint">Optional if you fix it in the form below</span>
+          <textarea name="note" rows="3" maxlength="3000" placeholder="e.g. There's a new version for Minecraft 1.21, here's the link."></textarea>
+        </label>
+      </section>
+<?php endif ?>
+
+      <section class="submit-card">
+        <h2 class="submit-card__title">The basics</h2>
+        <div class="field-grid">
+          <label class="post-form__field field-grid__wide">Name of the mod <span class="req" aria-hidden="true">*</span>
+            <input name="title" required maxlength="150" autocomplete="off"></label>
+          <label class="post-form__field">For the game <span class="req" aria-hidden="true">*</span> <span class="field-hint">The normal game it's a mod for</span>
+            <input name="base" required maxlength="80" list="mod-bases" autocomplete="off" placeholder="e.g. Minecraft" value="<?= $mode === 'mod' ? h(mb_substr(trim((string)($_GET['base'] ?? '')), 0, 80)) : '' ?>"></label>
+          <datalist id="mod-bases"><?php foreach ($baseNames as $b): ?><option value="<?= h($b) ?>"><?php endforeach ?></datalist>
+          <label class="post-form__field">Made by <span class="field-hint">Separate names with commas</span>
+            <input name="authors" maxlength="400" autocomplete="off"></label>
+          <label class="post-form__field">Status
+            <select name="status"><option value="">Not sure</option>
+<?php foreach (MOD_STATUSES as $k => $l): ?>
+              <option value="<?= h($k) ?>"><?= h($l) ?></option>
+<?php endforeach ?>
+            </select></label>
+          <label class="post-form__field">Price
+            <select name="distributing"><option value="">Not sure</option>
+<?php foreach (MOD_DISTRIBUTING as $k => $l): ?>
+              <option value="<?= h($k) ?>"><?= h($l) ?></option>
+<?php endforeach ?>
+            </select></label>
+          <label class="post-form__field">Game version <span class="field-hint">e.g. 1.20.1, or 1.19 to 1.21</span>
+            <input name="gameVersion" maxlength="60" autocomplete="off"></label>
+          <label class="post-form__field">Requires <span class="field-hint">e.g. Fabric + Fabric API, SMAPI</span>
+            <input name="requires" maxlength="120" autocomplete="off"></label>
+          <label class="post-form__field">Release date <span class="field-hint">2014, 2014-05 or 2014-05-21</span>
+            <input name="releaseDate" maxlength="10" pattern="\d{4}(-\d{2}(-\d{2})?)?" placeholder="YYYY-MM-DD" inputmode="numeric" autocomplete="off"></label>
+        </div>
+        <fieldset class="field-group">
+          <legend>Platforms</legend>
+          <?= chips('platforms', array_keys(MOD_OS), MOD_OS) ?>
+        </fieldset>
+      </section>
+
+      <section class="submit-card">
+        <h2 class="submit-card__title">About the mod</h2>
+        <label class="post-form__field">Short description <span class="muted">(optional)</span>
+          <input type="text" name="shortDescription" maxlength="160" placeholder="One line about the mod, for the cards.">
+        </label>
+        <label class="post-form__field">Description <span class="req" aria-hidden="true">*</span>
+          <textarea name="fullDescription" rows="6" maxlength="5000" placeholder="What does it add? Which ponies? The maker's own description is perfect."></textarea>
+        </label>
+        <label class="post-form__field">How to install <span class="muted">(optional)</span>
+          <textarea name="install" rows="3" maxlength="3000" placeholder="e.g. Install Fabric, then put the .jar in your mods folder."></textarea>
+        </label>
+      </section>
+
+      <section class="submit-card">
+        <h2 class="submit-card__title">Tags</h2>
+<?php $modTags = mod_known_tags(); if ($modTags): ?>
+        <fieldset class="field-group">
+          <legend>Tags</legend>
+          <?= chips('tags', $modTags) ?>
+        </fieldset>
+<?php endif ?>
+        <label class="post-form__field">More tags <span class="field-hint">Separate with commas</span>
+          <input name="tags_more" maxlength="300" autocomplete="off" placeholder="e.g. Skins, Mobs, Adventure"></label>
+        <fieldset class="field-group">
+          <legend>Characters</legend>
+          <?= chips('characters', MOD_CHARACTERS, ['M6' => 'Mane 6', 'CMC' => 'Cutie Mark Crusaders', 'OC' => 'Original characters']) ?>
+        </fieldset>
+        <fieldset class="field-group field-group--warn">
+          <legend>Content warnings <span class="field-hint">Please tick these when they apply, they hide the pictures until people choose to see them</span></legend>
+          <?= chips('warnings', SUBMIT_WARNINGS, ['NSFW' => '🔞 NSFW (sexual content)', 'Gore' => '🩸 Gore']) ?>
+        </fieldset>
+      </section>
+
+      <section class="submit-card" id="links-card">
+        <h2 class="submit-card__title">Links</h2>
+        <p class="submit-card__text">Where can people download the mod (Modrinth, CurseForge, Nexus…)? <span data-links-required>At least one link, please.</span></p>
+        <div class="link-rows" id="link-rows"></div>
+        <button type="button" class="btn btn--ghost link-rows__add" id="add-link">＋ Add a link</button>
+        <template id="link-row">
+          <div class="link-row">
+            <label class="post-form__field link-row__type"><span class="visually-hidden">Kind of link</span>
+              <select name="link_type[]">
+<?php foreach (MOD_LINK_TYPES as $val => $label): ?>
+                <option value="<?= h($val) ?>"><?= h($label) ?></option>
+<?php endforeach ?>
+              </select></label>
+            <label class="post-form__field link-row__url"><span class="visually-hidden">Web address</span>
+              <input type="url" name="link_url[]" maxlength="500" placeholder="https://…" autocomplete="off"></label>
+            <label class="post-form__field link-row__label"><span class="visually-hidden">Label</span>
+              <input name="link_label[]" maxlength="40" placeholder="Label, e.g. Fabric 1.20" autocomplete="off"></label>
+            <button type="button" class="link-row__remove" aria-label="Remove this link" title="Remove">×</button>
+          </div>
+        </template>
+      </section>
+
+      <section class="submit-card" id="pictures-card">
+        <h2 class="submit-card__title">Pictures &amp; videos</h2>
+        <p class="submit-card__text">
+<?php if ($mode === 'modfix'): ?>
+          Put the pictures in the best order, add better ones or remove bad ones. The first picture is the cover.
+          Drag them around or use <kbd>←</kbd> <kbd>→</kbd>; ★ makes a picture the cover, ✂ crops, 🗑 removes.
+<?php else: ?>
+          A few screenshots of the ponies in the game. The first picture becomes the cover: drag them into the best order,
+          or use ★ to make one the cover. ✂ crops a picture.
+<?php endif ?>
+          Up to <?= SUBMIT_MAX_IMAGES ?> new pictures, 5 MB each.</p>
+        <ol class="shot-grid" id="shot-grid" aria-label="Pictures, in order"></ol>
+        <label class="drop-zone" id="drop-zone">
+          <input type="file" id="image-input" accept="image/png,image/jpeg,image/webp,image/gif" multiple>
+          <span class="drop-zone__icon" aria-hidden="true">🖼️</span>
+          <span class="drop-zone__text"><strong>Choose pictures</strong> or drop them here</span>
+        </label>
+        <p class="post-form__msg" role="status" id="shots-msg"></p>
+        <label class="post-form__field">Or links to pictures <span class="field-hint">One per line</span>
+          <textarea name="image_urls" rows="2" maxlength="3000" placeholder="https://…/screenshot1.png"></textarea>
+        </label>
+        <label class="post-form__field">Videos <span class="field-hint">A trailer or showcase: YouTube links or links to a video file (.mp4, .webm), one per line.</span>
+          <textarea name="videos" rows="2" maxlength="3000" placeholder="https://www.youtube.com/watch?v=…"></textarea>
+        </label>
+      </section>
+
+      <section class="submit-card">
+        <h2 class="submit-card__title">About you</h2>
+        <label class="settings-check submit-dev"><input type="checkbox" name="is_dev" value="1"> I made this mod (or I'm part of the team)</label>
+        <div class="field-grid">
+          <label class="post-form__field"><span>Your name <span class="field-hint">optional</span></span>
+            <input name="name" maxlength="60" autocomplete="nickname" value="<?= $me ? h($me['display_name']) : '' ?>" placeholder="So we can credit you"></label>
+          <label class="post-form__field"><span>Contact <span class="field-hint">optional</span></span>
+            <input name="contact" maxlength="120" placeholder="Discord, email… if we may ask questions"></label>
+        </div>
+<?php if ($mode === 'mod'): ?>
+        <label class="post-form__field">Anything else for the moderators? <span class="field-hint">optional</span>
+          <textarea name="note" rows="2" maxlength="3000"></textarea></label>
+<?php endif ?>
+        <label class="hp" aria-hidden="true">Leave empty <input name="website" tabindex="-1" autocomplete="off"></label>
+      </section>
+
+      <div class="submit-actions">
+        <button type="submit" class="btn btn--accent submit-actions__send"><?= $mode === 'modfix' ? 'Send correction' : 'Submit mod' ?></button>
+        <p class="post-form__msg" role="status" id="submit-msg"></p>
+      </div>
+      <p class="submit-fine">Only the Pony Games team sees your name and contact info. By submitting you're okay with us showing the mod's info and pictures on the site.</p>
+    </form>
+<?php elseif ($mode === 'resource'):
     $choices = resource_choices(); ?>
     <form id="resource-form" class="submit-form" enctype="multipart/form-data" novalidate>
       <input type="hidden" name="kind" value="resource">
@@ -304,10 +499,10 @@ render_page_start(
       <h2>Thank you, you're a star!</h2>
       <p data-done-text>A moderator will look at it soon.</p>
       <div class="submit-done__actions">
-        <a class="btn btn--accent" href="<?= ['fix' => '/submit?fix', 'resource' => '/submit?resource', 'new' => '/submit'][$mode] ?>"><?= ['fix' => 'Fix another game', 'resource' => 'Submit another resource', 'new' => 'Submit another game'][$mode] ?></a>
-        <a class="btn btn--ghost" href="<?= $mode === 'resource' ? '/resources' : '/games' ?>"><?= $mode === 'resource' ? 'Back to the resources' : 'Back to the games' ?></a>
+        <a class="btn btn--accent" href="<?= ['fix' => '/submit?fix', 'resource' => '/submit?resource', 'new' => '/submit', 'mod' => '/submit?mod', 'modfix' => '/submit?mod-fix'][$mode] ?>"><?= ['fix' => 'Fix another game', 'resource' => 'Submit another resource', 'new' => 'Submit another game', 'mod' => 'Submit another mod', 'modfix' => 'Fix another mod'][$mode] ?></a>
+        <a class="btn btn--ghost" href="<?= $mode === 'resource' ? '/resources' : ($isMod ? '/mods' : '/games') ?>"><?= $mode === 'resource' ? 'Back to the resources' : ($isMod ? 'Back to the mods' : 'Back to the games') ?></a>
       </div>
     </section>
   </main>
 <?php
-render_page_end(['/js/shot-editor.js', $mode === 'resource' ? '/js/submit-resource.js' : '/js/submit.js']);
+render_page_end(['/js/shot-editor.js', $mode === 'resource' ? '/js/submit-resource.js' : ($isMod ? '/js/submit-mod.js' : '/js/submit.js')]);

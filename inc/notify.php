@@ -326,7 +326,7 @@ function send_daily_digests(): int
     $pdo = db();
     $byUser = digest_queue();
     $sent = 0;
-    $games = all_games();
+    $games = community_items();
     $users = $pdo->prepare('SELECT * FROM users WHERE id = ?');
     $mark = fn(array $ids) => $pdo->prepare('UPDATE notifications SET emailed_at = ? WHERE id IN (' . implode(',', array_map('intval', $ids)) . ')')->execute([time()]);
     $budget = mail_budget('digest');

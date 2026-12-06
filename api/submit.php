@@ -6,12 +6,15 @@
  *   kind=edit  corrections for an existing game (game=<id>); when the pictures were
  *              changed, shots_order is the new order: [{keep: path} | {file: n, cropOf?}]
  *              where n is the index in images[]
+ *   kind=mod      a new pony mod (inc/mod_submissions.php)
+ *   kind=modedit  corrections for a mod (mod=<id>; stored with game_id "m<id>"), pictures as for kind=edit
  * Stored for review in /admin -> Submissions. Returns JSON.
  */
 
 declare(strict_types=1);
 require __DIR__ . '/../inc/screenshots.php'; // also loads inc/submissions.php
 require_once __DIR__ . '/../inc/discord.php';
+require_once __DIR__ . '/../inc/mod_submissions.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -28,6 +31,34 @@ function fail(string $message, int $code = 400, ?string $field = null): never
     reply(['error' => $message, 'field' => $field], $code);
 }
 
+/**
+ * The new set of pictures of a correction (shots_order): [{keep: path} | {file: n, cropOf}],
+ * or null when nothing changed. $item: the game or mod (its thumbnail and screenshots).
+ */
+function submission_shot_order(array $item): ?array
+{
+    $raw = json_decode((string)($_POST['shots_order'] ?? ''), true);
+    if (!is_array($raw)) return null;
+    $current = game_shots($item);
+    $shotOrder = [];
+    $keeps = [];
+    foreach ($raw as $it) {
+        if (!is_array($it)) continue;
+        if (isset($it['keep']) && in_array($it['keep'], $current, true) && !in_array($it['keep'], $keeps, true)) {
+            $shotOrder[] = ['keep' => $it['keep']];
+            $keeps[] = $it['keep'];
+        } elseif (isset($it['file']) && is_int($it['file']) && $it['file'] >= 0 && $it['file'] < SUBMIT_MAX_IMAGES) {
+            $crop = isset($it['cropOf']) && in_array($it['cropOf'], $current, true) ? $it['cropOf'] : '';
+            $shotOrder[] = ['file' => $it['file'], 'cropOf' => $crop];
+        }
+    }
+    $hasNew = (bool)array_filter($shotOrder, fn($x) => isset($x['file']));
+    if (!$hasNew && array_column($shotOrder, 'keep') === $current) return null; // nothing really changed
+    if (!$shotOrder) fail('Please keep at least one picture.', 400, 'images');
+    if (count($shotOrder) > 60) fail('That are a lot of pictures, please keep it under 60.', 400, 'images');
+    return $shotOrder;
+}
+
 $saved = [];
 $savedAt = []; // index in images[] => stored file
 try {
@@ -42,12 +73,18 @@ try {
     }
     if (!empty($_POST['website'])) reply(['ok' => true]); // honeypot
 
-    $kind = in_array($_POST['kind'] ?? '', ['edit', 'resource'], true) ? $_POST['kind'] : 'game';
+    $kind = in_array($_POST['kind'] ?? '', ['edit', 'resource', 'mod', 'modedit'], true) ? $_POST['kind'] : 'game';
     $game = null;
     if ($kind === 'edit') {
         $game = find_public_game($_POST['game'] ?? '');
         if (!$game) fail('Please pick the game you want to correct.', 400, 'game');
     }
+    if ($kind === 'modedit') {
+        $mod = find_public_mod((string)($_POST['mod'] ?? ''));
+        if (!$mod) fail('Please pick the mod you want to correct.', 400, 'mod');
+        $game = ['id' => 'm' . $mod['id']] + $mod; // stored as game_id "m<id>", its pictures are checked like a game's
+    }
+    $isFix = $kind === 'edit' || $kind === 'modedit'; // a correction: only what changed, pictures as a new order
 
     $str = function (string $key, int $max, string $what, bool $multiline = false): string {
         $v = (string)($_POST[$key] ?? '');
@@ -69,7 +106,27 @@ try {
     $account = current_user();
     if ($account && $name === '') $name = (string)$account['display_name'];
 
-    if ($kind === 'resource') {
+    if ($kind === 'mod' || $kind === 'modedit') {
+    /* ---------------- a mod, or a correction to one ---------------- */
+    $v = mod_values_from_post($str, $pick, $url, fn(string $m, string $f) => fail($m, 400, $f));
+    if ($kind === 'mod') {
+        if (!$v['links']) fail('Please add at least one link where the mod can be downloaded.', 400, 'links');
+        if ($v['fullDescription'] === '') fail('Please tell us a bit about the mod.', 400, 'fullDescription');
+    }
+    $imageUrls = array_values(array_filter(array_map('trim', preg_split('/\s+/', $str('image_urls', 3000, 'list of picture links', true)) ?: [])));
+    foreach ($imageUrls as $u) if (!$url($u)) fail('One of the picture links doesn\'t look like a web address.', 400, 'image_urls');
+    $data = ['values' => $v];
+    $shotOrder = null;
+    if ($kind === 'modedit') {
+        $changes = mod_changes($v, $mod);
+        $shotOrder = submission_shot_order($game);
+        if (!$changes && !$imageUrls && $shotOrder === null && mb_strlen($note) < 5) {
+            fail('You didn\'t change anything yet. Fix the wrong info in the form, or tell us what\'s wrong in the note.', 400, 'note');
+        }
+        $data = ['changes' => $changes];
+    }
+    $data['imageUrls'] = $imageUrls;
+    } elseif ($kind === 'resource') {
     /* ---------------- a resource ---------------- */
     $choices = resource_choices();
     $v = [];
@@ -174,27 +231,7 @@ try {
             if ($a != $b) $changes[$k] = $val;
         }
         // the pictures: new order, removed, cropped or added ones
-        $shotOrder = null;
-        $raw = json_decode((string)($_POST['shots_order'] ?? ''), true);
-        if (is_array($raw)) {
-            $current = game_shots($game);
-            $shotOrder = [];
-            $keeps = [];
-            foreach ($raw as $it) {
-                if (!is_array($it)) continue;
-                if (isset($it['keep']) && in_array($it['keep'], $current, true) && !in_array($it['keep'], $keeps, true)) {
-                    $shotOrder[] = ['keep' => $it['keep']];
-                    $keeps[] = $it['keep'];
-                } elseif (isset($it['file']) && is_int($it['file']) && $it['file'] >= 0 && $it['file'] < SUBMIT_MAX_IMAGES) {
-                    $crop = isset($it['cropOf']) && in_array($it['cropOf'], $current, true) ? $it['cropOf'] : '';
-                    $shotOrder[] = ['file' => $it['file'], 'cropOf' => $crop];
-                }
-            }
-            $hasNew = (bool)array_filter($shotOrder, fn($x) => isset($x['file']));
-            if (!$hasNew && array_column($shotOrder, 'keep') === $current) $shotOrder = null; // nothing really changed
-            elseif (!$shotOrder) fail('Please keep at least one picture.', 400, 'images');
-            elseif (count($shotOrder) > 60) fail('That are a lot of pictures, please keep it under 60.', 400, 'images');
-        }
+        $shotOrder = submission_shot_order($game);
         if (!$changes && !$imageUrls && $shotOrder === null && mb_strlen($note) < 5) {
             fail('You didn\'t change anything yet. Fix the wrong info in the form, or tell us what\'s wrong in the note.', 400, 'note');
         }
@@ -219,7 +256,7 @@ try {
         };
         foreach ($files['name'] as $i => $origName) {
             if (($files['error'][$i] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) continue;
-            if ($kind === 'edit' && $shotOrder === null) continue; // pictures of a correction always come with the order
+            if ($isFix && $shotOrder === null) continue; // pictures of a correction always come with the order
             if (++$count > SUBMIT_MAX_IMAGES) $bad('Please upload at most ' . SUBMIT_MAX_IMAGES . ' pictures.');
             if ($files['error'][$i] !== UPLOAD_ERR_OK || $files['size'][$i] > SUBMIT_MAX_IMAGE_BYTES) {
                 $bad('Each picture can be at most 5 MB.');
@@ -234,7 +271,7 @@ try {
             $savedAt[$i] = $file;
         }
     }
-    if ($kind === 'edit' && $shotOrder !== null) {
+    if ($isFix && $shotOrder !== null) {
         // the new set of pictures; kept ones get a fingerprint so they're found again if the files get renamed
         $shots = [];
         foreach ($shotOrder as $it) {

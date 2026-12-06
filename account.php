@@ -4,6 +4,7 @@
 declare(strict_types=1);
 require __DIR__ . '/inc/submissions.php';
 require __DIR__ . '/inc/layout.php';
+require_once __DIR__ . '/inc/mods.php'; // bookmarked mods
 
 header('X-Frame-Options: DENY');
 $user = require_login();
@@ -201,7 +202,10 @@ render_page_start($tab === 'settings' ? 'Settings' : 'Your account');
       </div>
 <?php if ($bookmarks): ?>
       <div id="account-bookmarks" class="card-grid carousel" tabindex="0" aria-label="Your bookmarked games, scroll for more"
-           data-bookmarks="<?= h(json_encode($bookmarks)) ?>"></div>
+           data-bookmarks="<?= h(json_encode($bookmarks)) ?>"><?php
+        // bookmarked mods ("m<id>"): drawn here; js/main.js puts the games before them
+        foreach ($bookmarks as $bid) if (preg_match('/^m(\d+)$/', (string)$bid, $bm) && ($bmod = find_public_mod($bm[1]))) echo mod_card($bmod);
+      ?></div>
 <?php else: ?>
       <div class="account-empty">
         <p><strong>No bookmarks yet.</strong> Press <em>Bookmark</em> on any game page and it shows up here, on all your devices.</p>
@@ -242,9 +246,9 @@ render_page_start($tab === 'settings' ? 'Settings' : 'Your account');
 <?php else: $allGames = all_games(); ?>
       <ul class="sub-list">
 <?php foreach ($mySubs as $sub): $sd = json_decode($sub['data'], true) ?: [];
-        $t = $sub['kind'] === 'edit' ? ($allGames[$sub['game_id']]['title'] ?? 'a game') : ($sd['values']['title'] ?? $sd['values']['name'] ?? 'a game'); ?>
+        $t = in_array($sub['kind'], ['edit', 'modedit'], true) ? (community_items()[$sub['game_id']]['title'] ?? 'a game') : ($sd['values']['title'] ?? $sd['values']['name'] ?? 'a game'); ?>
         <li class="sub-item">
-          <span class="sub-item__kind"><?= ['edit' => 'Fixed info of', 'resource' => 'New resource'][$sub['kind']] ?? 'New game' ?></span>
+          <span class="sub-item__kind"><?= ['edit' => 'Fixed info of', 'resource' => 'New resource', 'mod' => 'New mod', 'modedit' => 'Fixed info of the mod'][$sub['kind']] ?? 'New game' ?></span>
           <strong class="sub-item__title"><?= h($t) ?></strong>
           <span class="sub-item__status sub-item__status--<?= h($sub['status']) ?>"><?= $sub['status'] === 'open' ? 'Waiting for review' : ($sub['status'] === 'accepted' ? 'Accepted' : 'Not accepted') ?></span>
           <time class="sub-item__date"><?= h(date('M j, Y', (int)$sub['created_at'])) ?></time>
@@ -262,7 +266,7 @@ render_page_start($tab === 'settings' ? 'Settings' : 'Your account');
 <?php if (!$myPosts['review'] && !$myPosts['comment']): ?>
       <p class="account-section__intro">Reviews you write and messages you post in a game's discussion show up here.
         Find a game you like on the <a href="/games">games page</a> and tell the herd what you think!</p>
-<?php else: $allGames = $allGames ?? all_games(); ?>
+<?php else: $postItems = community_items(); // games and mods ?>
       <div class="my-posts">
 <?php foreach (['review' => 'Reviews', 'comment' => 'Discussion'] as $kind => $label): $list = $myPosts[$kind]; ?>
         <div class="my-posts__col">
@@ -270,7 +274,7 @@ render_page_start($tab === 'settings' ? 'Settings' : 'Your account');
           <p class="my-posts__empty" data-my-empty="<?= $kind ?>"<?= $list ? ' hidden' : '' ?>><?= $kind === 'review' ? 'No reviews yet.' : 'No messages yet.' ?></p>
 <?php if ($list): ?>
           <ul class="my-post-list">
-<?php foreach (array_slice($list, 0, 30) as $p) echo '            ' . my_post_html($p, $allGames) . "\n"; ?>
+<?php foreach (array_slice($list, 0, 30) as $p) echo '            ' . my_post_html($p, $postItems) . "\n"; ?>
           </ul>
 <?php if (count($list) > 30): ?><p class="my-posts__empty">And <?= count($list) - 30 ?> older ones.</p><?php endif ?>
 <?php endif ?>

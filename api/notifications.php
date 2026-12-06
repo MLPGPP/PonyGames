@@ -48,7 +48,7 @@ try {
     $st = $pdo->prepare('SELECT n.*, a.avatar_url AS actor_avatar FROM notifications n LEFT JOIN users a ON a.id = n.actor_id
                          WHERE n.user_id = ? AND ' . NOTIFICATION_LIVE_SQL . ' ORDER BY n.created_at DESC, n.id DESC LIMIT 20');
     $st->execute([$uid]);
-    $games = all_games();
+    $games = community_items();
     $items = [];
     foreach ($st->fetchAll() as $n) {
         $g = $games[(string)$n['game_id']] ?? null;

@@ -212,17 +212,26 @@ if ($editing):
         <label>Status <select name="status"><?php foreach (GAME_STATUSES as $s): ?><option<?= ($g['status'] === $s || ($g['status'] === 'Abandoned' && $s === 'Cancelled')) ? ' selected' : '' ?>><?= h($s) ?></option><?php endforeach ?></select></label>
         <label>Release date <span class="muted">2014, 2014-05 or 2014-05-21</span><input name="releaseDate" value="<?= h((string)$g['releaseDate']) ?>"></label>
         <label>Date added <input name="dateAdded" value="<?= h((string)$g['dateAdded']) ?>" placeholder="YYYY-MM-DD"></label>
-        <label>Engine <input name="engine" list="engines" value="<?= h((string)$g['engine']) ?>"></label>
+<?php $curEngine = (string)$g['engine'] ?: 'Unknown'; $usedEngines = array_values(array_diff($engines, SUBMIT_ENGINES)); ?>
+        <label>Engine <select name="engine" data-other-select>
+<?php foreach (SUBMIT_ENGINES as $e): ?>
+          <option value="<?= h($e) ?>"<?= $curEngine === $e ? ' selected' : '' ?>><?= h($e === 'UE' ? 'Unreal Engine' : $e) ?></option>
+<?php endforeach ?>
+<?php if ($usedEngines): ?>
+          <optgroup label="Also used by games"><?php foreach ($usedEngines as $e): ?><option value="<?= h($e) ?>"<?= $curEngine === $e ? ' selected' : '' ?>><?= h($e) ?></option><?php endforeach ?></optgroup>
+<?php endif ?>
+          <option value="other">Something else…</option>
+        </select></label>
+        <label data-other-field hidden>Which engine? <input name="engine_other" maxlength="40" autocomplete="off"></label>
         <label>Playtime <select name="playtime"><?php foreach (array_unique(array_merge(SUBMIT_PLAYTIMES, [$g['playtime'] ?: 'Unknown'])) as $p): ?><option<?= $g['playtime'] === $p ? ' selected' : '' ?>><?= h($p) ?></option><?php endforeach ?></select></label>
         <label class="span2">Website / author page <input name="url" value="<?= h((string)$g['url']) ?>" placeholder="https://"></label>
       </div>
-      <datalist id="engines"><?php foreach ($engines as $e): ?><option value="<?= h($e) ?>"><?php endforeach ?></datalist>
       <fieldset><legend>Platforms</legend>
-        <?php foreach ($allPlatforms as $pl): ?><label class="check"><input type="checkbox" name="platforms[]" value="<?= h($pl) ?>"<?= in_array($pl, (array)$g['platforms'], true) ? ' checked' : '' ?>> <?= h($pl) ?></label><?php endforeach ?>
+        <div class="chips"><?php foreach ($allPlatforms as $pl): ?><label class="chip"><input type="checkbox" name="platforms[]" value="<?= h($pl) ?>"<?= in_array($pl, (array)$g['platforms'], true) ? ' checked' : '' ?>><span><?= h($pl) ?></span></label><?php endforeach ?></div>
         <input type="hidden" name="platforms_extra" value="<?= h(implode("\n", $extraPlatforms)) ?>">
       </fieldset>
       <fieldset><legend>Characters</legend>
-        <?php foreach (SUBMIT_CHARACTERS as $c): ?><label class="check"><input type="checkbox" name="characters[]" value="<?= h($c) ?>"<?= in_array($c, (array)$g['characters'], true) ? ' checked' : '' ?>> <?= h($c) ?></label><?php endforeach ?>
+        <div class="chips"><?php foreach (SUBMIT_CHARACTERS as $c): ?><label class="chip"><input type="checkbox" name="characters[]" value="<?= h($c) ?>"<?= in_array($c, (array)$g['characters'], true) ? ' checked' : '' ?>><span><?= h($c) ?></span></label><?php endforeach ?></div>
         <label class="inline">Other <input name="characters_extra" value="<?= h(implode(', ', $extraChars)) ?>" placeholder="one per line"></label>
       </fieldset>
     </div>
@@ -236,8 +245,30 @@ if ($editing):
 
     <div class="panel">
       <h3>Tags</h3>
+<?php $hasWarn = fn(string $l) => (bool)array_filter((array)$g['tags'], fn($t) => is_array($t) && mb_strtolower((string)($t['label'] ?? '')) === $l); ?>
+      <fieldset><legend>Warnings</legend>
+        <input type="hidden" name="warn_form" value="1">
+        <div class="chips chips--warn">
+          <label class="chip"><input type="checkbox" name="warn_nsfw" value="1"<?= $hasWarn('nsfw') ? ' checked' : '' ?>><span>🔞 NSFW (sexual content)</span></label>
+          <label class="chip"><input type="checkbox" name="warn_gore" value="1"<?= $hasWarn('gore') ? ' checked' : '' ?>><span>🩸 Gore</span></label>
+        </div>
+      </fieldset>
+<?php
+      // the genres and styles the games use, as chips; any other tag (Black Tags…) in the rows below
+      // Black Tags: heads-ups that aren't warnings (Anthro, Human, Gen AI): a black tag, shown early, nothing blurred
+      $black = ['Anthro', 'Human', 'Gen AI'];
+      foreach (all_games() as $ag) foreach ((array)($ag['tags'] ?? []) as $t) if (is_array($t) && ($t['type'] ?? '') === 'Black Tags' && !in_array($t['label'], $black, true)) $black[] = (string)$t['label'];
+      $chipSets = ['Black Tags' => ['Heads-up <span class="muted">(black tags: not ponies, made with AI…)</span>', $black], 'Genre' => ['Genres', $tagLabels['genre']], 'Other' => ['Style', $tagLabels['other']]];
+      $onChip = [];
+      foreach ((array)$g['tags'] as $t) if (is_array($t) && isset($chipSets[$t['type'] ?? '']) && in_array($t['label'] ?? '', $chipSets[$t['type']][1], true)) $onChip[$t['type'] . '|' . $t['label']] = true;
+      foreach ($chipSets as $type => [$legend, $labels]): ?>
+      <fieldset><legend><?= $legend ?></legend>
+        <div class="chips<?= $type === 'Black Tags' ? ' chips--black' : '' ?>"><?php foreach ($labels as $l): ?><label class="chip"><input type="checkbox" name="tag_chip[<?= $type ?>][]" value="<?= h($l) ?>"<?= isset($onChip[$type . '|' . $l]) ? ' checked' : '' ?>><span><?= h($l) ?></span></label><?php endforeach ?></div>
+      </fieldset>
+<?php endforeach ?>
+      <p class="muted">Other tags <span class="muted">(a new genre, style or heads-up)</span></p>
       <div class="rows" data-rows="tag">
-        <?php foreach ((array)$g['tags'] as $t): if (!is_array($t)) continue; ?>
+        <?php foreach ((array)$g['tags'] as $t): if (!is_array($t) || in_array(mb_strtolower((string)($t['label'] ?? '')), ['nsfw', 'gore'], true) || isset($onChip[($t['type'] ?? '') . '|' . ($t['label'] ?? '')])) continue; ?>
         <div class="rowline">
           <input name="tag_label[]" list="taglist" value="<?= h($t['label'] ?? '') ?>" placeholder="Tag">
           <select name="tag_type[]"><?php foreach (GAME_TAG_TYPES as $tt): ?><option<?= ($t['type'] ?? '') === $tt ? ' selected' : '' ?>><?= h($tt) ?></option><?php endforeach ?></select>
@@ -250,8 +281,8 @@ if ($editing):
         <input name="tag_label[]" list="taglist" placeholder="Tag">
         <select name="tag_type[]"><?php foreach (GAME_TAG_TYPES as $tt): ?><option><?= h($tt) ?></option><?php endforeach ?></select>
         <button type="button" class="small" data-remove-row>remove</button></div></template>
-      <datalist id="taglist"><?php foreach (array_merge($tagLabels['genre'], $tagLabels['other'], SUBMIT_WARNINGS, ['Cash Grab', 'Anthro', 'Human', 'Gen AI']) as $tl): ?><option value="<?= h($tl) ?>"><?php endforeach ?></datalist>
-      <p class="muted">Types: <strong>Genre</strong> (shown first), <strong>Other</strong> (2D, G4…), <strong>warning</strong> (NSFW, Gore: blurs pictures), <strong>Black Tags</strong>.</p>
+      <datalist id="taglist"><?php foreach (array_merge($tagLabels['genre'], $tagLabels['other'], ['Cash Grab']) as $tl): ?><option value="<?= h($tl) ?>"><?php endforeach ?></datalist>
+      <p class="muted">Types: <strong>Genre</strong> (shown first), <strong>Other</strong> (2D, G4…), <strong>warning</strong> (blurs pictures; NSFW and Gore: tick them above), <strong>Black Tags</strong> (a heads-up: a black tag shown early).</p>
     </div>
 
     <div class="panel">
@@ -461,7 +492,7 @@ if ($editing):
   <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=16"></script>
+<script src="admin.js?v=19"></script>
 <script src="/js/shot-editor.js?v=1"></script>
 <script src="screenshots.js?v=3"></script>
 </body></html>

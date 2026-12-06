@@ -16,7 +16,7 @@ render_page_start('Upcoming games', 'games', 'Upcoming pony fan games: announced
 
   <main class="container">
 
-    <form id="games-filter" class="games-page" role="search" aria-label="Search and filter upcoming games">
+    <form id="games-filter" class="games-page" role="search" aria-label="Search and filter upcoming games"<?= filter_prefs_attr() ?>>
 
       <!-- ===================== FILTER PANEL ===================== -->
       <aside id="games-filter-panel" class="gf" aria-labelledby="gf-title">
@@ -30,15 +30,17 @@ render_page_start('Upcoming games', 'games', 'Upcoming pony fan games: announced
 
         <div class="gf__toggles">
           <label class="nsfw-toggle">
-            <input type="checkbox" id="filter-nsfw" />
+            <input type="checkbox" id="filter-nsfw"<?= !empty(user_filter_prefs()['nsfw']) ? ' checked' : '' ?> />
             <span class="nsfw-toggle__label">Show NSFW</span>
             <span class="nsfw-toggle__track"></span>
           </label>
           <label class="nsfw-toggle">
-            <input type="checkbox" id="filter-gore" />
+            <input type="checkbox" id="filter-gore"<?= !empty(user_filter_prefs()['gore']) ? ' checked' : '' ?> />
             <span class="nsfw-toggle__label">Show Gore</span>
             <span class="nsfw-toggle__track"></span>
           </label>
+          <!-- one "Show …" switch per black tag (Anthro, Human, Gen AI…), drawn by js/main.js; on at first -->
+          <div id="filter-heads" class="gf__heads" hidden></div>
         </div>
 
         <details class="gf__group" data-facet="genres" open>

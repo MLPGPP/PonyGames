@@ -8,6 +8,7 @@
 declare(strict_types=1);
 require __DIR__ . '/../inc/content.php'; // accounts, submissions, games/resources editing (doesn't start the visitor session)
 require_once __DIR__ . '/../inc/screenshots.php';
+require_once __DIR__ . '/../inc/mod_submissions.php'; // pony mods and corrections to them
 require __DIR__ . '/../inc/admin_ui.php';
 
 header('X-Robots-Tag: noindex, nofollow');
@@ -140,7 +141,42 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         try {
                             $sd = json_decode($sub['data'], true) ?: [];
                             $content = load_content('games');
-                            if ($sub['kind'] === 'edit') {
+                            if ($sub['kind'] === 'mod' || $sub['kind'] === 'modedit') {
+                                // a pony mod: into mods.json, its pictures in sm/<id>/
+                                $mdata = load_content('mods');
+                                $mdata['mods'] ??= [];
+                                $mdata['bases'] = (object)($mdata['bases'] ?? []);
+                                if ($sub['kind'] === 'modedit') {
+                                    $idx = null;
+                                    foreach ($mdata['mods'] as $i => $m) if ('m' . $m['id'] === (string)$sub['game_id']) { $idx = $i; break; }
+                                    if ($idx === null) throw new RuntimeException('the mod no longer exists');
+                                    $base = $mdata['mods'][$idx];
+                                    $published = $base['title'];
+                                    $what = 'Published correction #' . $id . ' for mod #' . $base['id'] . ' ' . $base['title'];
+                                    if (!empty($sd['shots'])) {
+                                        $missing = 0;
+                                        $items = submission_shot_items($base, $sd['shots'], $missing);
+                                        if (!$items) throw new RuntimeException('none of the suggested pictures can be found anymore');
+                                        $m = build_mod_json($sd['changes'] ?? [], $base);
+                                        $paths = save_folder_shots(MOD_SHOT_FOLDER, (int)$base['id'], $items);
+                                        $m['thumbnail'] = $paths[0];
+                                        $m['screenshots'] = array_slice($paths, 1);
+                                        if ($missing) $pubNote = " Note: $missing of the suggested pictures didn't exist anymore and were left out.";
+                                    } else {
+                                        $paths = publish_submission_images($sd['images'] ?? [], MOD_SHOT_FOLDER . '/' . $base['id'], count(mod_shots($base)));
+                                        $m = build_mod_json($sd['changes'] ?? [], $base, null, $paths);
+                                    }
+                                    $mdata['mods'][$idx] = $m;
+                                } else {
+                                    $newModId = next_mod_id($mdata['mods']);
+                                    $paths = publish_submission_images($sd['images'] ?? [], MOD_SHOT_FOLDER . '/' . $newModId, 0);
+                                    $m = build_mod_json($sd['values'] ?? [], null, $newModId, $paths);
+                                    $mdata['mods'][] = $m;
+                                    $published = $m['title'];
+                                    $what = 'Published submission #' . $id . ' as mod #' . $newModId . ' ' . $m['title'];
+                                }
+                                save_content('mods', $mdata, $what);
+                            } elseif ($sub['kind'] === 'edit') {
                                 $idx = null;
                                 foreach ($content['games'] as $i => $g) if ((string)$g['id'] === (string)$sub['game_id']) { $idx = $i; break; }
                                 if ($idx === null) throw new RuntimeException('the game no longer exists');
@@ -192,9 +228,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     $uid = (int)($sub['user_id'] ?? 0);
                     $stars = max(0, min(20, (int)($_POST['stars'] ?? 0)));
                     if ($accepted && $uid && $stars) {
-                        $what = $sub['kind'] === 'edit' ? 'Corrected ' : 'Submitted ';
+                        $what = in_array($sub['kind'], ['edit', 'modedit'], true) ? 'Corrected ' : 'Submitted ';
                         $sv = json_decode($sub['data'], true)['values'] ?? [];
-                        $title = $sub['kind'] === 'edit' ? (all_games()[$sub['game_id']]['title'] ?? 'a game')
+                        $title = in_array($sub['kind'], ['edit', 'modedit'], true) ? (community_items()[$sub['game_id']]['title'] ?? 'a game')
                             : ($sub['kind'] === 'resource' ? 'the resource ' . ($sv['name'] ?? '') : ($sv['title'] ?? 'a game'));
                         $pdo->prepare('UPDATE users SET stars = stars + ? WHERE id = ?')->execute([$stars, $uid]);
                         $pdo->prepare('INSERT INTO star_events (user_id, amount, reason, created_at) VALUES (?, ?, ?, ?)')
@@ -208,10 +244,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     // tell the member (bell + daily email); not for submissions without an account
                     if ($uid) {
                         $sd = json_decode($sub['data'], true) ?: [];
-                        $isEdit = $sub['kind'] === 'edit';
+                        $isEdit = in_array($sub['kind'], ['edit', 'modedit'], true);
                         $isRes = $sub['kind'] === 'resource';
-                        $gid = $isEdit ? (string)$sub['game_id'] : ($isRes ? '' : (string)($newId ?? ''));
-                        $games2 = all_games();
+                        $isModSub = in_array($sub['kind'], ['mod', 'modedit'], true);
+                        $gid = $isEdit ? (string)$sub['game_id'] : ($isRes ? '' : ($isModSub ? (isset($newModId) ? 'm' . $newModId : '') : (string)($newId ?? '')));
+                        $games2 = community_items(); // games and mods ("m<id>")
                         $name = $isEdit ? (string)($games2[$gid]['title'] ?? 'a game') : (string)($sd['values'][$isRes ? 'name' : 'title'] ?? 'your game');
                         $live = $accepted && $gid !== '' && isset($games2[$gid]);
                         $reply = mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500);
@@ -223,7 +260,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         if ($accepted && isset(BADGES[$badge])) $earned[] = 'the ' . BADGES[$badge][0] . ' badge';
                         if ($earned) $body .= ' You earned ' . implode(' and ', $earned) . '.';
                         $title = $accepted
-                            ? ($isEdit ? 'Your correction to “' . $name . '” was accepted' : ($isRes ? 'Your resource “' . $name . '” was accepted 🎉' : 'Your game “' . $name . '” was accepted 🎉'))
+                            ? ($isEdit ? 'Your correction to “' . $name . '” was accepted' : ($isRes ? 'Your resource “' . $name . '” was accepted 🎉' : ($isModSub ? 'Your mod “' : 'Your game “') . $name . '” was accepted 🎉'))
                             : ($isEdit ? 'Your correction to “' . $name . '” wasn\'t accepted' : 'Your submission “' . $name . '” wasn\'t accepted');
                         $link = $live ? game_path($games2[$gid]) : '/account#submissions';
                         if ($isRes && $accepted && $published !== '') $link = '/resources?resource=' . (int)($newRes ?? 0);
@@ -231,9 +268,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     }
                     // to the moderators' Discord channel, if set up (inc/discord.php)
                     $sd = json_decode($sub['data'], true) ?: [];
-                    $isEdit = $sub['kind'] === 'edit';
-                    $gidD = $isEdit ? (string)$sub['game_id'] : ($sub['kind'] === 'resource' ? '' : (string)($newId ?? ''));
-                    $gamesD = all_games();
+                    $isEdit = in_array($sub['kind'], ['edit', 'modedit'], true);
+                    $gidD = $isEdit ? (string)$sub['game_id'] : ($sub['kind'] === 'resource' ? '' : ($sub['kind'] === 'mod' ? (isset($newModId) ? 'm' . $newModId : '') : (string)($newId ?? '')));
+                    $gamesD = community_items();
                     $rewards = [];
                     if ($accepted && $uid && $stars) $rewards[] = $stars . ' gold star' . ($stars === 1 ? '' : 's');
                     if ($accepted && $uid && isset(BADGES[$badge])) $rewards[] = BADGES[$badge][2] . ' ' . BADGES[$badge][0] . ' badge';
@@ -243,14 +280,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     discord_submission_done($id, [
                         'accepted' => $accepted, 'edit' => $isEdit,
                         'name' => $isEdit ? (string)($gamesD[$gidD]['title'] ?? 'game #' . $gidD) : (string)($sd['values']['title'] ?? $sd['values']['name'] ?? 'untitled'),
-                        'resource' => $sub['kind'] === 'resource',
+                        'resource' => $sub['kind'] === 'resource', 'mod' => $sub['kind'] === 'mod',
                         'game_id' => $gidD, 'live' => $accepted && $gidD !== '' && isset($gamesD[$gidD]),
                         'reply' => mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500), 'notified' => $uid > 0,
                         'rewards' => implode(' and ', $rewards), 'by' => admin_who(), 'member' => $member, 'published' => $published !== '',
                     ]);
                     $_SESSION['admin_flash'] = !$accepted ? 'Marked as rejected.'
-                        : ($published !== '' ? "Accepted and published “{$published}” to " . ($sub['kind'] === 'resource' ? 'resources.json.' : 'games.json.') . $pubNote
-                            : 'Marked as accepted. Don\'t forget to put the JSON in ' . ($sub['kind'] === 'resource' ? 'resources.json!' : 'games.json!'));
+                        : ($published !== '' ? "Accepted and published “{$published}” to " . ($sub['kind'] === 'resource' ? 'resources.json.' : (in_array($sub['kind'], ['mod', 'modedit'], true) ? 'mods.json.' : 'games.json.')) . $pubNote
+                            : 'Marked as accepted. Don\'t forget to put it in ' . ($sub['kind'] === 'resource' ? 'resources.json!' : (in_array($sub['kind'], ['mod', 'modedit'], true) ? 'the mods (Admin → Mods)!' : 'games.json!')));
                 }
                 header('Location: ./?view=submissions'); exit;
             case 'sub-reopen':
@@ -296,7 +333,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     }
 }
 
-$games = all_games();
+$games = community_items(); // games and mods ("m<id>")
 $gameLink = function (string $gid) use ($games): string {
     $g = $games[$gid] ?? null;
     return $g ? '<a href="' . h(game_path($g)) . '" target="_blank" rel="noopener">' . h($g['title']) . '</a>' : 'game #' . h($gid);
@@ -365,12 +402,12 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
       <a href="?view=submissions&amp;show=<?= $k ?>" class="<?= $show === $k ? 'on' : '' ?>"><?= $l ?></a><?php endforeach ?></p>
     <?php if (!$rows): ?><p class="empty">No <?= $show ?> submissions.</p><?php else: ?>
     <table>
-      <tr><th>When</th><th>Type</th><th>Game / resource</th><th>From</th><th>Note</th><th></th></tr>
+      <tr><th>When</th><th>Type</th><th>Game / mod / resource</th><th>From</th><th>Note</th><th></th></tr>
       <?php foreach ($rows as $r): $d = json_decode($r['data'], true) ?: []; ?>
         <tr>
           <td class="muted"><?= $when((int)$r['created_at']) ?></td>
-          <td><?= ['edit' => '✎ Correction', 'resource' => '🧩 New resource'][$r['kind']] ?? '＋ New game' ?><?= $r['is_dev'] ? '<br><span class="muted">by the developer</span>' : '' ?></td>
-          <td><?php if ($r['kind'] === 'edit'): ?><?= $gameLink((string)$r['game_id']) ?><br><span class="muted"><?= h(implode(', ', array_map(fn($k) => SUBMIT_FIELD_LABELS[$k] ?? $k, array_keys($d['changes'] ?? [])))) ?: 'note only' ?></span>
+          <td><?= ['edit' => '✎ Correction', 'resource' => '🧩 New resource', 'mod' => '🧱 New mod', 'modedit' => '✎ Mod correction'][$r['kind']] ?? '＋ New game' ?><?= $r['is_dev'] ? '<br><span class="muted">by the developer</span>' : '' ?></td>
+          <td><?php if ($r['kind'] === 'edit' || $r['kind'] === 'modedit'): ?><?= $gameLink((string)$r['game_id']) ?><br><span class="muted"><?= h(implode(', ', array_merge(array_map(fn($k) => ($r['kind'] === 'modedit' ? MOD_FIELD_LABELS : SUBMIT_FIELD_LABELS)[$k] ?? $k, array_keys($d['changes'] ?? [])), !empty($d['shots']) ? ['pictures'] : []))) ?: 'note only' ?></span>
               <?php else: ?><strong><?= h($d['values']['title'] ?? $d['values']['name'] ?? '?') ?></strong><?php endif ?></td>
           <td><?= h($r['name'] ?: 'anonymous') ?><?= $r['member'] ? '<br><span class="muted">member</span>' : '' ?></td>
           <td class="body"><?= h(mb_strimwidth((string)$r['note'], 0, 140, '…')) ?></td>
@@ -384,7 +421,112 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
     $st->execute([(int)($_GET['id'] ?? 0)]);
     $sub = $st->fetch();
     if (!$sub): ?><p class="empty">That submission doesn't exist (anymore). <a href="?view=submissions">Back</a></p><?php
-    elseif ($sub['kind'] === 'resource'):
+    elseif ($sub['kind'] === 'mod' || $sub['kind'] === 'modedit'):
+      // a pony mod, or a correction to one (inc/mod_submissions.php)
+      $d = json_decode($sub['data'], true) ?: [];
+      $isEdit = $sub['kind'] === 'modedit';
+      $allM = all_mods();
+      $mod = null;
+      if ($isEdit) foreach ($allM as $mm) if ('m' . $mm['id'] === (string)$sub['game_id']) $mod = $mm;
+      $mid = $isEdit ? (int)($mod['id'] ?? 0) : next_mod_id($allM);
+      $paths = [];
+      $shotItems = null;
+      $shotMissing = 0;
+      if ($isEdit && $mod && !empty($d['shots'])) {
+          $shotItems = submission_shot_items($mod, $d['shots'], $shotMissing);
+          foreach (array_values($shotItems) as $i => $it) $paths[] = isset($it['keep']) && !folder_shot_parts(MOD_SHOT_FOLDER, $it['keep']) ? $it['keep'] : '/' . MOD_SHOT_FOLDER . '/' . $mid . '/' . $i . '.' . (isset($it['keep']) ? pathinfo($it['keep'], PATHINFO_EXTENSION) : $it['ext']);
+          $json = build_mod_json($d['changes'] ?? [], $mod);
+          if ($paths) { $json['thumbnail'] = $paths[0]; $json['screenshots'] = array_slice($paths, 1); }
+      } else {
+          $first = $isEdit && $mod ? count(mod_shots($mod)) : 0;
+          foreach ($d['images'] ?? [] as $i => $f) $paths[] = '/' . MOD_SHOT_FOLDER . '/' . $mid . '/' . ($first + $i) . '.' . pathinfo($f, PATHINFO_EXTENSION);
+          $json = $isEdit ? ($mod ? build_mod_json($d['changes'] ?? [], $mod, null, $paths) : null) : build_mod_json($d['values'] ?? [], null, $mid, $paths);
+      }
+      $current = $mod ? mod_form_values($mod) : [];
+      $fields = $isEdit ? ($d['changes'] ?? []) : ($d['values'] ?? []);
+      $newBase = !$isEdit && !array_filter($allM, fn($mm) => mod_base_slug((string)($mm['base'] ?? '')) === mod_base_slug((string)($d['values']['base'] ?? ''))); ?>
+    <p><a href="?view=submissions">← All submissions</a></p>
+    <div class="panel">
+      <h2><?= $isEdit ? '✎ Correction for the mod ' . $gameLink((string)$sub['game_id']) : '🧱 New mod: ' . h($d['values']['title'] ?? '?') . ' <span class="muted">for ' . h($d['values']['base'] ?? '?') . '</span>' ?>
+        <span class="tag tag--<?= h($sub['status']) ?>"><?= h($sub['status']) ?></span></h2>
+      <p class="muted">Sent <?= $when((int)$sub['created_at']) ?> by <strong><?= h($sub['name'] ?: 'anonymous') ?></strong>
+        <?= $sub['contact'] !== '' ? '(' . h($sub['contact']) . ')' : '' ?>
+        <?= $sub['member'] ? ' · member <a href="?view=user&amp;id=' . (int)$sub['user_id'] . '">' . h($sub['member']) . '</a> ★ ' . (int)$sub['member_stars'] : ' · no account' ?>
+        <?= $sub['is_dev'] ? ' · <strong>says they made this mod</strong>' : '' ?></p>
+      <?php if ($isEdit && !$mod): ?><p class="flash flash--error">This mod doesn't exist anymore.</p><?php endif ?>
+      <?php if ($newBase): ?><p class="muted">“<?= h($d['values']['base'] ?? '') ?>” has no mods yet: it becomes a new game under /mods. Check the spelling (the other games are <?= h(implode(', ', array_unique(array_map(fn($mm) => (string)$mm['base'], $allM)))) ?: 'none yet' ?>).</p><?php endif ?>
+      <?php if ($sub['note'] !== ''): ?><blockquote class="note"><?= nl2br(h($sub['note'])) ?></blockquote><?php endif ?>
+    </div>
+    <div class="panel">
+      <h3><?= $isEdit ? 'Changes' : 'Details' ?></h3>
+      <?php if (!$fields): ?><p class="muted">No fields changed<?= !empty($d['shots']) ? ', only the pictures' : ', see the note' ?>.</p><?php else: ?>
+      <table class="diff">
+        <tr><th>Field</th><?php if ($isEdit): ?><th>Now</th><?php endif ?><th><?= $isEdit ? 'Suggested' : 'Value' ?></th></tr>
+        <?php foreach ($fields as $k => $val): if (!$isEdit && ($val === '' || $val === [])) continue; ?>
+          <tr><td><strong><?= h(MOD_FIELD_LABELS[$k] ?? $k) ?></strong></td>
+            <?php if ($isEdit): ?><td class="body old"><?= nl2br(h(mod_value_text($k, $current[$k] ?? ''))) ?></td><?php endif ?>
+            <td class="body new"><?= nl2br(h(mod_value_text($k, $val))) ?></td></tr>
+        <?php endforeach ?>
+      </table>
+      <?php endif ?>
+    </div>
+    <?php if ($shotItems !== null): $nowShots = mod_shots($mod); ?>
+    <div class="panel">
+      <h3>Pictures <span class="muted">new order, first = cover</span></h3>
+      <?php if ($shotMissing): ?><p class="flash flash--error"><?= $shotMissing ?> of the suggested pictures don't exist anymore; they'll be left out.</p><?php endif ?>
+      <p class="muted">Now:</p>
+      <div class="shots small-shots"><?php foreach ($nowShots as $i => $p): ?>
+        <figure><img src="<?= h($p) ?>" alt="" loading="lazy"><figcaption><?= $i === 0 ? '★ cover' : $i ?></figcaption></figure>
+      <?php endforeach ?></div>
+      <p class="muted">Suggested:</p>
+      <div class="shots small-shots"><?php foreach ($shotItems as $i => $it):
+          if (isset($it['keep'])) { $src = $it['keep']; $was = array_search($it['keep'], $nowShots, true); $what = $was === $i ? 'same place' : 'was ' . ($was === 0 ? 'cover' : $was); }
+          else { $src = 'file.php?f=' . rawurlencode($it['upload']); $what = $it['cropOf'] !== '' ? '<strong>cropped</strong>' : '<strong>new</strong>'; } ?>
+        <figure><a href="<?= h($src) ?>" target="_blank"><img src="<?= h($src) ?>" alt="" loading="lazy"></a><figcaption><?= $i === 0 ? '★ cover' : $i ?> · <?= $what ?></figcaption></figure>
+      <?php endforeach ?></div>
+    </div>
+    <?php elseif (!empty($d['images'])): ?>
+    <div class="panel">
+      <h3>Pictures <span class="muted">first = cover</span></h3>
+      <div class="shots"><?php foreach ($d['images'] as $i => $f): ?>
+        <figure><a href="file.php?f=<?= h($f) ?>" target="_blank"><img src="file.php?f=<?= h($f) ?>" alt=""></a>
+          <figcaption><code><?= h(ltrim($paths[$i], '/')) ?></code></figcaption></figure>
+      <?php endforeach ?></div>
+    </div>
+    <?php endif ?>
+    <?php if (!empty($d['imageUrls'])): ?>
+    <div class="panel"><h3>Picture links</h3><ul><?php foreach ($d['imageUrls'] as $u): ?><li><a href="<?= h($u) ?>" target="_blank" rel="noopener noreferrer nofollow"><?= h($u) ?></a></li><?php endforeach ?></ul>
+      <p class="muted">Save these yourself and add them in Admin → Mods after publishing.</p></div>
+    <?php endif ?>
+    <?php if ($json): ?>
+    <div class="panel">
+      <details><summary><h3 style="display:inline"><?= $isEdit ? 'The mod after this change' : 'The new mod' ?></h3> <span class="muted">(mods.json, id <?= $mid ?>)</span></summary>
+      <textarea class="json" readonly rows="18"><?= h(json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) ?></textarea></details>
+    </div>
+    <?php endif ?>
+    <div class="panel">
+      <?php if ($sub['status'] === 'open'): ?>
+      <h3>Decision</h3>
+      <form method="post" class="stack">
+        <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= (int)$sub['id'] ?>">
+        <label>Message for the sender (optional, members see it under the bell) <input name="reply" maxlength="500" placeholder="e.g. Thanks, it's on the site now!"></label>
+        <?php if ($sub['user_id']): ?>
+        <div class="row">
+          <label>Gold stars <input type="number" name="stars" value="1" min="0" max="20"></label>
+          <label>Badge <select name="badge"><option value="">none</option><?php foreach (BADGES as $bid => $b): ?><option value="<?= h($bid) ?>"<?= $isEdit && $bid === 'fact-checker' ? ' selected' : '' ?>><?= $b[2] ?> <?= h($b[0]) ?></option><?php endforeach ?></select></label>
+        </div>
+        <?php else: ?><p class="muted">Sent without an account, so no stars or badges.</p><?php endif ?>
+        <label class="check"><input type="checkbox" name="publish" value="1" checked> Publish it to the mods right away<?= $paths ? ' (with the pictures in ' . MOD_SHOT_FOLDER . '/' . $mid . '/)' : '' ?>. You can still edit it afterwards in Admin → Mods.</label>
+        <div class="row"><button name="do" value="sub-accept">✓ Accept</button><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
+      </form>
+      <?php else: ?>
+      <p><?= $sub['status'] === 'accepted' ? '✓ Accepted' : '✗ Rejected' ?> on <?= $when((int)$sub['reviewed_at']) ?><?= $sub['reply'] !== '' ? ': “' . h($sub['reply']) . '”' : '' ?>
+        <?php if ($isEdit && $mod): ?> · <a href="mods.php?id=<?= (int)$mod['id'] ?>">Edit the mod</a><?php endif ?></p>
+      <?= $form('sub-reopen', (int)$sub['id'], 'Reopen', 'submission') ?>
+      <?php endif ?>
+      <?= $form('sub-delete', (int)$sub['id'], 'Delete submission and its pictures', 'submission', true) ?>
+    </div>
+    <?php elseif ($sub['kind'] === 'resource'):
       // a resource for data/resources.json
       $d = json_decode($sub['data'], true) ?: [];
       $v = $d['values'] ?? [];

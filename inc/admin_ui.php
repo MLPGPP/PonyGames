@@ -107,7 +107,7 @@ function admin_head(string $title): void
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<meta name="robots" content="noindex, nofollow"><title>' . h($title) . ' | Pony Games admin</title>'
         . '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Silkscreen&amp;display=swap">'
-        . '<link rel="stylesheet" href="admin.css?v=36"></head><body>';
+        . '<link rel="stylesheet" href="admin.css?v=42"></head><body>';
 }
 
 /** The menu at the top of every admin page. $counts: reports, submissions. */
@@ -136,6 +136,7 @@ function admin_nav(string $active, array $counts = []): void
         . '<span class="sep" aria-hidden="true"></span>'
         . $item('news.php', 'News', ['news'])
         . $item('games.php', 'Games', ['games'])
+        . $item('mods.php', 'Mods', ['mods'])
         . $item('resources.php', 'Resources', ['resources'])
         . $item('bounties.php', 'Bounties' . $badge($tips), ['bounty-board'])
         . $item('requests.php', 'Requests' . $badge($reqs), ['requests'])

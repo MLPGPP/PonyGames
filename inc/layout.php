@@ -6,7 +6,7 @@
  * /game/12-title, ... CSS/JS get ?v=ASSET_V so browsers fetch new versions.
  */
 
-const ASSET_V = '20261204c'; // bump after changing css/ or js/
+const ASSET_V = '20261206f'; // bump after changing css/ or js/
 
 /**
  * <!DOCTYPE> through the header.
@@ -127,8 +127,9 @@ function render_header(string $active = 'games'): void
             <li><a href="/games?status=In%20Development"><span class="nav-dropdown__dot nav-dropdown__dot--wip" aria-hidden="true"></span>Unfinished games</a></li>
             <li><a href="/upcoming"><span class="nav-dropdown__dot nav-dropdown__dot--soon" aria-hidden="true"></span>Upcoming games</a></li>
             <li><a href="/games?status=Cancelled"><span class="nav-dropdown__dot nav-dropdown__dot--abandoned" aria-hidden="true"></span>Cancelled games</a></li>
-            <li><a href="/games?tag=Mod"><span class="nav-dropdown__dot nav-dropdown__dot--mod" aria-hidden="true"></span>Mods</a></li>
+            <li><a href="/mods"><span class="nav-dropdown__dot nav-dropdown__dot--mod" aria-hidden="true"></span>Mods</a></li>
             <li class="nav-dropdown__sep"><a href="/submit"><span class="nav-dropdown__plus" aria-hidden="true">＋</span>Submit a game</a></li>
+            <li><a href="/submit?mod"><span class="nav-dropdown__plus" aria-hidden="true">＋</span>Submit a mod</a></li>
           </ul>
         </div>
         <div class="nav-dropdown">

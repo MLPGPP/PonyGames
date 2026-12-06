@@ -2,7 +2,8 @@
 (function () {
   'use strict';
 
-  var article = document.querySelector('.game[data-game-id]');
+  // the page of a game (game.php) or a mod (mod.php, game id "m<id>"); data-gallery-only: just the gallery
+  var article = document.querySelector('.game[data-game-id], .game[data-gallery-only]');
   if (!article) return;
   var gameId = article.dataset.gameId;
   var gameTitle = article.dataset.gameTitle || 'this game';
@@ -150,6 +151,8 @@
       if (first) openPlayer(first.href);
     }
   }
+
+  if (!gameId) return; // the rest: likes, bookmarks, reviews… (games and mods)
 
   /* ---------- like ---------- */
   var likeBtn = article.querySelector('[data-like]');

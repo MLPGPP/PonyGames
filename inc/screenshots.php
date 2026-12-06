@@ -198,7 +198,13 @@ function shot_item_paths(array $game, array $items, array $users): array
 /** "/asset_previews/12/3.png" -> ["12", "3.png"], or null for pictures outside a resource's own folder (placeholders, old single files). */
 function resource_shot_parts(string $path): ?array
 {
-    return preg_match('#^/?asset_previews/(\d+)/([0-9A-Za-z_.-]+\.(?:jpe?g|png|webp|gif))$#i', $path, $m) ? [$m[1], $m[2]] : null;
+    return folder_shot_parts('asset_previews', $path);
+}
+
+/** [id, file name] of a picture in <folder>/<id>/, or null */
+function folder_shot_parts(string $folder, string $path): ?array
+{
+    return preg_match('#^/?' . preg_quote($folder, '#') . '/(\d+)/([0-9A-Za-z_.-]+\.(?:jpe?g|png|webp|gif))$#i', $path, $m) ? [$m[1], $m[2]] : null;
 }
 
 /** The pictures of a resource in display order: the card picture (thumbnail) first, then the previews. */
@@ -218,9 +224,15 @@ function resource_shots(array $r): array
  */
 function save_resource_shots(int $id, array $items): array
 {
-    $dir = ROOT . '/asset_previews/' . $id;
-    if (!is_dir($dir) && !mkdir($dir, 0775, true)) throw new RuntimeException("could not create asset_previews/$id");
-    if (!is_writable($dir)) throw new RuntimeException("asset_previews/$id is not writable by PHP. Check the folder permissions on the server.");
+    return save_folder_shots('asset_previews', $id, $items);
+}
+
+/** The same for any picture folder <folder>/<id>/ (asset_previews for resources, sm for mods) */
+function save_folder_shots(string $folder, int $id, array $items): array
+{
+    $dir = ROOT . '/' . $folder . '/' . $id;
+    if (!is_dir($dir) && !mkdir($dir, 0775, true)) throw new RuntimeException("could not create $folder/$id");
+    if (!is_writable($dir)) throw new RuntimeException("$folder/$id is not writable by PHP. Check the folder permissions on the server.");
     $stage = $dir . '/.staging-' . bin2hex(random_bytes(4));
     mkdir($stage, 0775);
     $paths = [];
@@ -228,7 +240,7 @@ function save_resource_shots(int $id, array $items): array
         $n = 0;
         foreach (array_values($items) as $it) {
             if (isset($it['keep'])) {
-                $parts = resource_shot_parts($it['keep']);
+                $parts = folder_shot_parts($folder, $it['keep']);
                 if (!$parts || $parts[0] !== (string)$id) { $paths[] = $it['keep']; continue; } // not ours: keep the path
                 $src = $dir . '/' . $parts[1];
                 if (!is_file($src)) throw new RuntimeException('Picture ' . $it['keep'] . ' was not found on the server.');
@@ -240,11 +252,11 @@ function save_resource_shots(int $id, array $items): array
                 if (!copy($it['file'], "$stage/$n.$ext")) throw new RuntimeException('could not store a new picture');
             }
             @chmod("$stage/$n.$ext", 0664);
-            $paths[] = '/asset_previews/' . $id . '/' . $n . '.' . $ext;
+            $paths[] = '/' . $folder . '/' . $id . '/' . $n . '.' . $ext;
             $n++;
         }
         // the old pictures of this folder out of the way (kept in the backups), then the new ones in place
-        $trash = backups_dir() . '/asset_previews/' . $id . '-' . date('Ymd-His') . '-' . bin2hex(random_bytes(2));
+        $trash = backups_dir() . '/' . $folder . '/' . $id . '-' . date('Ymd-His') . '-' . bin2hex(random_bytes(2));
         $moved = [];
         foreach (glob($dir . '/*.{jpg,jpeg,png,webp,gif,JPG,JPEG,PNG,GIF,WEBP}', GLOB_BRACE) ?: [] as $f) {
             if (!is_dir($trash)) mkdir($trash, 0770, true);

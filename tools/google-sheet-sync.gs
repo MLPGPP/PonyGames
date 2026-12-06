@@ -39,6 +39,11 @@
  * Besides that, the site can keep a full read-only copy of its list in the
  * tab "site" (ALLOWED_TABS); that tab is rewritten on every change.
  *
+ * The tab "mods" (MODS_TAB) holds the pony mods of the site, both ways: the
+ * site writes it (after every change of its mods), and an edit there goes to
+ * the site at once. One row per download; column A is the mod's id. A new row
+ * with a name and no id becomes a new mod (its id is written in column A).
+ *
  * The menu "Pony Games" (appears after reloading the sheet) has "List games
  * with different descriptions": it writes the tab "different descriptions"
  * from the current "source" (and only reads "source").
@@ -94,8 +99,27 @@ const SHARED_COLUMNS = ['age restriction', 'screenshots', 'screenshots id', 'gen
 const FILL_COLUMNS = SHARED_COLUMNS.concat(['engine', 'playtime', 'creator(s) \\ publisher', 'short description or pitch']);
 const DATE_COLUMNS = ['release date', 'added to the sheet'];
 const NOTE_PREFIX = 'Pony Games: ';
-// the full copy of the site's list (rewritten every time; not "source")
-const ALLOWED_TABS = ['site'];
+// the full copy of the site's list (rewritten every time; not "source"), and the pony mods
+const ALLOWED_TABS = ['site', 'mods'];
+// The pony mods (data/mods.json on the site), both ways: the site writes this tab,
+// and an edit here goes to the site. One row per download; column A is the mod's id.
+const MODS_TAB = 'mods';
+// a mod's own info: the same in all its rows (an edit in one row is copied to the others)
+const MODS_SHARED = ['name', 'base game', 'status', 'game version', 'requires', 'age restriction', 'distributing', 'creator(s)',
+  'mod page', 'short description', 'description', 'install', 'tags', 'characters', 'release date', 'added', 'hidden'];
+// columns of the tab "mods" that get the dropdown chips of the same column in "source"
+const MODS_CHIPS = ['platform', 'status', 'age restriction', 'distributing', 'characters'];
+// dropdowns in the tab "mods" where "source" has none (other values are allowed, they get a small warning mark)
+const MODS_LISTS = {
+  'platform': ['windows', 'web', 'flash', 'linux', 'OSX', 'android', 'ios', 'vr', 'source code'],
+  'status': ['released', 'beta', 'demo', 'concept', 'discontinued', '?'],
+  'age restriction': ['SFW', 'NSFW', '?'],
+  'distributing': ['ftp', 'paid', 'subscribe', '?'],
+  'type': ['download', 'web', 'source'],
+  'distributing platform': ['Modrinth', 'CurseForge', 'Nexus Mods', 'GitHub', 'GameBanana', 'Steam Workshop', 'Thunderstore',
+    'ModDB', 'Planet Minecraft', 'Website', 'Cloud storage', 'Archive'],
+  'hidden': ['yes'],
+};
 // Real dropdown chips (with their colours) are copied from this tab, from the
 // column with the same header (status, platforms, engine…). Columns it doesn't
 // have get coloured text instead.
@@ -145,8 +169,9 @@ function doPost(e) {
     if (sheet.getMaxColumns() < header.length) sheet.insertColumnsAfter(sheet.getMaxColumns(), header.length - sheet.getMaxColumns());
     sheet.getRange(1, 1, all.length, header.length).setValues(all);
     format_(sheet, header, rows.length, body.links || {});
-    sheet.getRange(1, 1).setNote('Filled by pony.games, last update ' + (body.updated || new Date().toISOString()) +
-      '. Changes made in this tab are overwritten by the next update.');
+    if (tabName === MODS_TAB) formatMods_(sheet, header, rows);
+    sheet.getRange(1, 1).setNote(body.note || ('Filled by pony.games, last update ' + (body.updated || new Date().toISOString()) +
+      '. Changes made in this tab are overwritten by the next update.'));
   } finally {
     lock.releaseLock();
   }
@@ -161,6 +186,10 @@ const WIDTHS_ = {
   'engine': 95, 'platforms': 120, 'genres': 160, 'tags': 160, 'warnings': 130, 'characters': 140,
   'playtime': 80, 'short description': 260, 'description': 320, 'website': 200, 'downloads': 300,
   'cover picture': 110, 'pictures': 70, 'videos': 140,
+  // the tab "mods"
+  'name': 200, 'base game': 130, 'game version': 90, 'requires': 120, 'version': 80, 'label': 100, 'download link': 240,
+  'button text': 110, 'type': 80, 'creator(s)': 140, 'mod page': 200, 'install': 260, 'hidden': 60,
+  'distributing platform': 130, 'age restriction': 90, 'distributing': 85, 'platform': 110,
 };
 // coloured "chips" like the dropdowns in "source": [text, background, text colour]
 const STATUS_COLORS_ = [
@@ -259,20 +288,88 @@ function format_(sheet, header, count, links) {
 }
 
 /**
+ * The tab "mods" on top of format_(): every row one line high (long texts
+ * don't make rows taller), the rows of one mod in the same band of colour,
+ * the repeated mod info in grey after its first row, clickable links,
+ * dropdowns and coloured status / age restriction.
+ */
+function formatMods_(sheet, header, rows) {
+  const count = rows.length;
+  if (!count) return;
+  const cols = header.length;
+  const col = function (name) { return header.indexOf(name) + 1; };
+  const all = sheet.getRange(2, 1, count, cols);
+  all.setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP).setVerticalAlignment('middle');
+  sheet.setRowHeights(2, count, 21);
+  // a band per mod; the mod info repeated in its other rows is grey; the name bold in its first row
+  const bg = [], fc = [], fw = [];
+  let band = false, prev = null;
+  rows.forEach(function (r) {
+    const first = String(r[0]) !== String(prev);
+    if (first) band = !band;
+    prev = r[0];
+    bg.push(header.map(function (h) { return h === 'id' ? (band ? '#fce5cd' : '#f9dcbf') : (band ? '#ffffff' : '#f3f6fc'); }));
+    fc.push(header.map(function (h) { return !first && MODS_SHARED.indexOf(h) !== -1 ? '#9aa0a6' : '#202124'; }));
+    fw.push(header.map(function (h) { return first && h === 'name' ? 'bold' : 'normal'; }));
+  });
+  all.setBackgrounds(bg).setFontColors(fc).setFontWeights(fw);
+  // links: clickable
+  ['download link', 'mod page'].forEach(function (name) {
+    const c = col(name);
+    if (!c) return;
+    const range = sheet.getRange(2, c, count, 1);
+    range.setRichTextValues(range.getValues().map(function (r) {
+      const url = String(r[0] || '');
+      const b = SpreadsheetApp.newRichTextValue().setText(url);
+      return [/^https?:\/\//.test(url) ? b.setLinkUrl(url).build() : b.build()];
+    }));
+  });
+  // dropdowns: the same chips as in "source" where it has that column (platform, status, age restriction,
+  // distributing, characters: colours and several choices), else a plain list
+  const chipped = copyChips_(sheet, header, count, MODS_CHIPS);
+  Object.keys(MODS_LISTS).forEach(function (name) {
+    const c = col(name);
+    if (!c || chipped.indexOf(c) !== -1) return;
+    const rule = SpreadsheetApp.newDataValidation().requireValueInList(MODS_LISTS[name], true).setAllowInvalid(true).build();
+    sheet.getRange(2, c, count, 1).setDataValidation(rule);
+  });
+  // colours: status like the chips in "source", NSFW in red
+  const rules = sheet.getConditionalFormatRules();
+  const paint = function (name, text, back, fore) {
+    const c = col(name);
+    if (!c || chipped.indexOf(c) !== -1) return; // chips have their own colours
+    rules.push(SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo(text).setBackground(back).setFontColor(fore)
+      .setRanges([sheet.getRange(2, c, count, 1)]).build());
+  };
+  paint('status', 'released', '#d4edbc', '#11734b');
+  paint('status', 'beta', '#fde7c2', '#7a4a00');
+  paint('status', 'demo', '#fde7c2', '#7a4a00');
+  paint('status', 'concept', '#d4e9fd', '#0b4a8b');
+  paint('status', 'discontinued', '#3d3d3d', '#ffffff');
+  paint('age restriction', 'NSFW', '#f4c7c3', '#b80000');
+  paint('age restriction', 'SFW', '#e6f4ea', '#137333');
+  paint('hidden', 'yes', '#e8eaed', '#5f6368');
+  sheet.setConditionalFormatRules(rules);
+  ['id', 'version', 'type', 'status', 'game version', 'age restriction', 'distributing', 'release date', 'added', 'hidden'].forEach(function (name) {
+    if (col(name)) sheet.getRange(2, col(name), count, 1).setHorizontalAlignment('center');
+  });
+}
+
+/**
  * Apps Script can't make dropdown chips with colours from scratch, but it can
  * copy a column's dropdown (the chip style, the colour per option and "allow
  * multiple selections") from another tab. For each CHIP_COLUMNS header found in
  * both tabs, the dropdown of the first data row in CHIPS_FROM_TAB is copied to
  * every row here. Returns the column numbers that got chips.
  */
-function copyChips_(sheet, header, count) {
+function copyChips_(sheet, header, count, columns) {
   const done = [];
   if (!count) return done;
   const src = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CHIPS_FROM_TAB);
   if (!src || src.getLastRow() < 2) return done;
   const srcHeader = src.getRange(1, 1, 1, src.getLastColumn()).getValues()[0]
     .map(function (h) { return String(h).trim().toLowerCase(); });
-  CHIP_COLUMNS.forEach(function (name) {
+  (columns || CHIP_COLUMNS).forEach(function (name) {
     const here = header.indexOf(name) + 1;
     const there = srcHeader.indexOf(name) + 1;
     if (!here || !there) return;
@@ -469,6 +566,7 @@ function installEditTrigger() {
 function onSheetEdit(e) {
   if (!e || !e.range) return;
   const sheet = e.range.getSheet();
+  if (sheet.getName() === MODS_TAB) return onModsEdit_(e);
   if (sheet.getName() !== SOURCE_TAB) return;
   const first = Math.max(e.range.getRow(), FIRST_ROW);
   const last = e.range.getLastRow();
@@ -595,6 +693,104 @@ function onSheetEdit(e) {
     if (r.error) SpreadsheetApp.getActiveSpreadsheet().toast(r.error, 'Pony Games: not saved', 10);
   });
   if (added.length) SpreadsheetApp.getActiveSpreadsheet().toast('Added to the site: ' + added.join(', '), 'Pony Games', 6);
+}
+
+/**
+ * An edit in the tab "mods": a mod's own info is copied to its other rows,
+ * then all rows of the edited mods go to the site. A row with a name and no
+ * id is a new mod: the site gives it an id, which is written in column A.
+ */
+function onModsEdit_(e) {
+  const sheet = e.range.getSheet();
+  const first = Math.max(e.range.getRow(), 2);
+  const last = e.range.getLastRow();
+  if (last < first) return;
+  const lastCol = sheet.getLastColumn();
+  const names = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h).trim().toLowerCase(); });
+  const idCol = names.indexOf('id');
+  if (idCol === -1) return;
+  const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  const lastRow = sheet.getLastRow();
+  const all = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  const idOf = function (r) { return cellText_(all[r][idCol], tz).trim(); };
+
+  // a mod's own info edited in one row: the same in its other rows
+  for (let c = e.range.getColumn(); c <= e.range.getLastColumn(); c++) {
+    if (MODS_SHARED.indexOf(names[c - 1]) === -1) continue;
+    for (let row = first; row <= last; row++) {
+      const id = idOf(row - 1);
+      if (id === '') continue;
+      const v = all[row - 1][c - 1];
+      for (let r = 1; r < lastRow; r++) {
+        if (r === row - 1 || idOf(r) !== id || String(all[r][c - 1]) === String(v)) continue;
+        sheet.getRange(r + 1, c).setValue(v);
+        all[r][c - 1] = v;
+      }
+    }
+  }
+
+  const values = function (r) {
+    const out = {};
+    names.forEach(function (n, c) { if (n) out[n] = cellText_(all[r][c], tz); });
+    return out;
+  };
+  const mods = {};
+  const order = [];
+  for (let row = first; row <= last; row++) {
+    const id = idOf(row - 1);
+    const key = id === '' ? 'row' + row : id;
+    if (!mods[key]) { mods[key] = { id: id, rows: [] }; order.push(key); }
+    mods[key].rows.push({ row: row, edited: true, values: values(row - 1) });
+  }
+  for (let r = 1; r < lastRow; r++) {
+    const id = idOf(r);
+    if (id === '' || !mods[id] || (r + 1 >= first && r + 1 <= last)) continue;
+    mods[id].rows.push({ row: r + 1, edited: false, values: values(r) });
+  }
+
+  let who = '';
+  try { who = (e.user && e.user.getEmail()) || Session.getActiveUser().getEmail() || ''; } catch (err) { /* not shared */ }
+  const headers = {};
+  if (SITE_LOGIN) headers.Authorization = 'Basic ' + Utilities.base64Encode(SITE_LOGIN);
+  let res;
+  try {
+    const answer = UrlFetchApp.fetch(SITE_URL + '/api/sheet-sync.php', {
+      method: 'post', contentType: 'application/json', headers: headers, muteHttpExceptions: true,
+      payload: JSON.stringify({ secret: SECRET, who: who, tab: MODS_TAB, mods: order.map(function (k) { return mods[k]; }) }),
+    });
+    try {
+      res = JSON.parse(answer.getContentText());
+    } catch (err) {
+      res = { ok: false, error: 'the site answered HTTP ' + answer.getResponseCode() };
+    }
+  } catch (err) {
+    res = { ok: false, error: 'the site could not be reached (' + err + ')' };
+  }
+  const note = function (row, text) {
+    const cell = sheet.getRange(row, e.range.getColumn());
+    const old = String(cell.getNote() || '');
+    if (text) cell.setNote(NOTE_PREFIX + text);
+    else if (old.indexOf(NOTE_PREFIX) === 0) cell.setNote('');
+  };
+  if (!res || !res.ok) {
+    for (let row = first; row <= last; row++) note(row, 'not saved on the site: ' + ((res && res.error) || 'unknown error'));
+    SpreadsheetApp.getActiveSpreadsheet().toast((res && res.error) || 'unknown error', 'Pony Games: not saved', 10);
+    return;
+  }
+  const added = [];
+  (res.results || []).forEach(function (r) {
+    (r.rows || []).forEach(function (row) {
+      if (r.error) note(row, 'not saved on the site: ' + r.error);
+      else if (!r.skipped) {
+        note(row, '');
+        // a new mod: its id from the site in column A
+        if (r.new) sheet.getRange(row, idCol + 1).setValue(Number(r.id));
+      }
+    });
+    if (r.new) added.push('#' + r.id);
+    if (r.error) SpreadsheetApp.getActiveSpreadsheet().toast(r.error, 'Pony Games: not saved', 10);
+  });
+  if (added.length) SpreadsheetApp.getActiveSpreadsheet().toast('New mod on the site: ' + added.join(', '), 'Pony Games', 6);
 }
 
 /**
