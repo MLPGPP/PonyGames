@@ -21,11 +21,11 @@ require_once __DIR__ . '/mods.php';
 require_once __DIR__ . '/sheet_sync.php';
 
 const MODS_TAB = 'mods';
-const MODS_SHEET_HEADER = ['id', 'name', 'base game', 'version', 'platform', 'label', 'download link', 'distributing platform', 'button text', 'type',
+const MODS_SHEET_HEADER = ['id', 'name', 'base game', 'version', 'platform', 'label', 'download link', 'archive build id', 'build hash', 'distributing platform', 'button text', 'type',
     'status', 'game version', 'requires', 'age restriction', 'distributing', 'creator(s)', 'mod page', 'short description', 'description',
     'install', 'tags', 'characters', 'release date', 'added', 'hidden'];
 /** Columns of one download (the rest is the mod's own info, the same in all its rows) */
-const MODS_SHEET_DOWNLOAD = ['version', 'platform', 'label', 'download link', 'distributing platform', 'button text', 'type'];
+const MODS_SHEET_DOWNLOAD = ['version', 'platform', 'label', 'download link', 'archive build id', 'build hash', 'distributing platform', 'button text', 'type'];
 /** Tags that blur the pictures (warning tags on the site) */
 const MODS_WARNING_TAGS = ['nsfw', 'gore', 'suggestive', 'blood'];
 
@@ -62,6 +62,9 @@ function mods_sheet_rows(array $mods): array
                 'version' => (string)($d['version'] ?? ''),
                 'label' => (string)($d['label'] ?? ''),
                 'download link' => (string)($d['url'] ?? ''),
+                // a mod build in the archive (games.mare.by/m/<number>): its number and MD5, as "archive build id" and "Build Hash" in the source tab
+                'archive build id' => $d ? ((string)($d['build'] ?? '') !== '' ? (string)$d['build'] : mod_build_from_url((string)($d['url'] ?? ''))) : '',
+                'build hash' => strtoupper((string)($d['md5'] ?? '')),
                 'button text' => (string)($d['buttonText'] ?? ''),
                 'distributing platform' => $d ? mod_download_distributor($d) : '',
                 'platform' => implode(', ', array_map(fn($o) => ['osx' => 'OSX', 'source' => 'source code'][$o] ?? $o, (array)($d['platforms'] ?? []))),
@@ -167,6 +170,8 @@ function mods_sheet_mod(array $old, array $own, array $rows): array
     $downloads = [];
     foreach ($rows as $r) {
         $url = $v($r, 'download link');
+        // only an archive build id: its link is made from it
+        if ($url === '' && preg_match('/^\d+$/', $v($r, 'archive build id'))) $url = mod_build_url($v($r, 'archive build id'));
         if ($url === '') continue;
         $d = ['label' => $v($r, 'label'), 'version' => $v($r, 'version'), 'url' => $url];
         if ($v($r, 'button text') !== '') $d['buttonText'] = $v($r, 'button text');
@@ -180,6 +185,7 @@ function mods_sheet_mod(array $old, array $own, array $rows): array
         if (($build = mod_build_from_url($url)) !== '') {
             $d['build'] = $build;
             if (isset($md5s[$url])) $d['md5'] = $md5s[$url];
+            elseif (preg_match('/^[0-9a-f]{32}$/i', $v($r, 'build hash'))) $d['md5'] = strtoupper($v($r, 'build hash'));
         }
         $downloads[] = $d;
     }

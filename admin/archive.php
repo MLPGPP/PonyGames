@@ -16,11 +16,20 @@ require_once __DIR__ . '/../inc/archive_files.php';
 require_once __DIR__ . '/../inc/mods.php'; // mod builds (their own folder)
 
 $csrf = admin_require();
-$view = in_array($_GET['view'] ?? '', ['trash', 'check'], true) ? $_GET['view'] : 'builds';
+$view = in_array($_GET['view'] ?? '', ['trash', 'check', 'mods'], true) ? $_GET['view'] : 'builds';
 $canManage = admin_can_manage_accounts();
 $games = all_games();
 $site = archive_site_builds($games);
 $error = '';
+
+const MOD_ARCHIVE_PROBLEMS = [
+    'not-on-site' => ['Not on the site', 'In the mods folder, but no mod on the site has a download for it'],
+    'missing' => ['Folder missing', 'A download on the site, but the build is not in the mods folder: its link is broken'],
+    'no-md5' => ['No MD5', 'A download on the site without MD5'],
+    'md5-mixed' => ['MD5s differ', 'Downloads of this build have different MD5s'],
+    'still-there' => ['Removed, still there', 'Removed on the site, but the folder is still in the mods folder'],
+    'empty' => ['Empty folder', 'The folder has no files'],
+];
 
 const ARCHIVE_PROBLEMS = [
     'not-on-site' => ['Not on the site', 'On the file server, but no game on the site has a download for it'],
@@ -38,6 +47,9 @@ if ($view === 'builds') {
     $server = [];
     try {
         $server = archive_files(!empty($_GET['fresh']));
+        // a kept list from before an upload doesn't have the new build yet: then get it again
+        if (empty($_GET['fresh']) && array_diff(array_map('strval', array_keys(array_filter($site, fn($us) => (bool)array_filter($us, fn($u) => empty($u['removed']))))), array_map('strval', array_keys($server)))
+            && time() - archive_files_at('archive-files.json') > 30) $server = archive_files(true);
     } catch (Throwable $e) {
         $error = $e->getMessage();
         // without the file list: at least which folders there are
@@ -92,6 +104,56 @@ if ($view === 'builds') {
     $needMd5 = count(array_filter($rows, fn($r) => array_intersect(['no-md5', 'no-hash', 'hash-unknown'], $r['problems']) && $r['server']));
     $totalSize = array_sum(array_map(fn($s) => (int)$s['size'], $server));
     $flashCount = count(array_filter($rows, fn($r) => $r['swf'] !== '' || $r['flash']));
+} elseif ($view === 'mods') {
+    // the mod builds on the archive (games.mare.by/m/files) next to the mods that use them: like the game builds
+    $modServer = [];
+    try {
+        $modServer = archive_mod_files(!empty($_GET['fresh']));
+    } catch (Throwable $e) {
+        $error = $e->getMessage();
+    }
+    $modSite = archive_mod_site_builds();
+    // a kept list from before an upload doesn't have the new build yet: then get it again
+    $used = array_keys(array_filter($modSite, fn($us) => (bool)array_filter($us, fn($u) => !$u['removed'])));
+    if ($error === '' && empty($_GET['fresh']) && array_diff(array_map('strval', $used), array_map('strval', array_keys($modServer)))
+        && time() - archive_files_at('archive-mod-files.json') > 30) {
+        try { $modServer = archive_mod_files(true); } catch (Throwable $e) { $error = $e->getMessage(); }
+    }
+    $counts = archive_counts('mods');
+    $rows = [];
+    foreach (array_unique(array_merge(array_map('strval', array_keys($modServer)), array_map('strval', array_keys($modSite)))) as $id) {
+        $uses = array_values(array_filter($modSite[$id] ?? [], fn($u) => !$u['removed']));
+        $removed = array_values(array_filter($modSite[$id] ?? [], fn($u) => $u['removed']));
+        $s = $modServer[$id] ?? null;
+        if (!$s && !$uses) continue; // only in the trash or deleted for good: see the trash
+        $md5s = array_values(array_unique(array_filter(array_column($uses, 'md5'))));
+        $p = [];
+        if ($s && !$uses && !$removed) $p[] = 'not-on-site';
+        if ($s && !$uses && $removed) $p[] = 'still-there';
+        if (!$s && $uses && $modServer) $p[] = 'missing';
+        if ($s && $uses && in_array('', array_column($uses, 'md5'), true)) $p[] = 'no-md5';
+        if (count($md5s) > 1) $p[] = 'md5-mixed';
+        if ($s && !$s['files']) $p[] = 'empty';
+        $rows[$id] = ['id' => $id, 'server' => $s, 'uses' => $uses, 'removed' => $removed, 'md5' => $md5s, 'problems' => $p, 'count' => $counts[$id] ?? null];
+    }
+    uksort($rows, fn($a, $b) => (int)$b <=> (int)$a); // newest first
+    $tally = array_fill_keys(array_keys(MOD_ARCHIVE_PROBLEMS), 0);
+    foreach ($rows as $r) foreach ($r['problems'] as $p) $tally[$p]++;
+    $show = (string)($_GET['show'] ?? 'problems');
+    $q = trim((string)($_GET['q'] ?? ''));
+    $shown = array_values(array_filter($rows, function ($r) use ($show, $q) {
+        if ($show === 'problems' && !$r['problems']) return false;
+        if (isset(MOD_ARCHIVE_PROBLEMS[$show]) && !in_array($show, $r['problems'], true)) return false;
+        if ($q === '') return true;
+        if ($q === $r['id']) return true;
+        foreach ($r['uses'] as $u) if (mb_stripos($u['title'], $q) !== false) return true;
+        return $r['server'] && mb_stripos($r['server']['primary'], $q) !== false;
+    }));
+    $perPage = 100;
+    $pages = max(1, (int)ceil(count($shown) / $perPage));
+    $page = max(1, min($pages, (int)($_GET['page'] ?? 1)));
+    $shownPage = array_slice($shown, ($page - 1) * $perPage, $perPage);
+    $totalSize = array_sum(array_map(fn($s) => (int)$s['size'], $modServer));
 } elseif ($view === 'check') {
     // live checks: can this web server reach everything, and are its limits right for uploads?
     $checks = [];
@@ -154,6 +216,20 @@ if ($view === 'builds') {
         return is_array($list) ? ['ok', count($list) . ' counts · the site\'s copy is ' . ($kept ? 'from ' . date('Y-m-d H:i', $kept) : 'not made yet (it comes after the next page view)')]
             : ['bad', 'HTTP ' . $code . ': not a list'];
     });
+    $check('List of mod builds (' . archive_mod_files_url() . ')', function () {
+        if (strtolower(archive_mod_files_url()) === 'off') return ['warn', 'turned off (ARCHIVE_MOD_FILES_URL=off)'];
+        $files = archive_mod_files(true);
+        return ['ok', count($files) . ' mod build folders, ' . archive_size(array_sum(array_column($files, 'size')))];
+    });
+    $check('Mod download counts (' . archive_counts_url('mods') . ')', function () use ($get) {
+        $url = archive_counts_url('mods');
+        if (strtolower($url) === 'off') return ['warn', 'turned off (ARCHIVE_MOD_COUNTS_URL=off)'];
+        [$code, $body] = $get($url, 20);
+        $list = json_decode($body, true);
+        $kept = archive_counts_at('mods');
+        return is_array($list) ? ['ok', count($list) . ' counts · the site\'s copy is ' . ($kept ? 'from ' . date('Y-m-d H:i', $kept) : 'not made yet (it comes after the next page view)')]
+            : ['bad', 'HTTP ' . $code . ': not a list'];
+    });
     $check('File server: builds folder', function () {
         if (!fb_enabled()) return ['warn', 'not set up'];
         $ids = fb_numbered_folders(fb_builds_path());
@@ -201,13 +277,6 @@ if ($view === 'builds') {
             fb_collection('games');
         }
     });
-    $check('Mod download link', function () {
-        $set = env('MOD_BUILD_URL') !== '';
-        $n = 0;
-        foreach (all_mods() as $m) foreach ((array)($m['downloads'] ?? []) as $d) if (!empty($d['build'])) $n++;
-        return [$set ? 'ok' : 'warn', mod_build_url('<nr>') . ($set ? ' (MOD_BUILD_URL in .env)' : ' (the default: set MOD_BUILD_URL in .env once the server serves the mods folder)')
-            . ' · ' . $n . ' mod download' . ($n === 1 ? '' : 's') . ' in the archive'];
-    });
     if (function_exists('sheet_sync_enabled') && sheet_sync_enabled()) {
         $check('Google Sheet script', function () {
             $r = sheet_post(['action' => 'nextId'], 20);
@@ -228,6 +297,29 @@ if ($view === 'builds') {
     } catch (Throwable $e) {
         $error = $e->getMessage();
     }
+    // the mods' trash: their own folder (inc/filebrowser.php fb_collection('mods'))
+    $modTrash = [];
+    $modByTrash = [];
+    $modKept = [];
+    if (fb_mods_enabled()) {
+        try {
+            $purged += archive_purge_old_mods();
+            fb_collection('mods');
+            $modTrash = archive_trash();
+        } catch (Throwable $e) {
+            $error = ($error ?? '') . ' Mods: ' . $e->getMessage();
+        } finally {
+            fb_collection('games');
+        }
+        foreach (all_mods() as $mm) foreach ((array)($mm['removedBuilds'] ?? []) as $r) {
+            if (!empty($r['purged'])) $modKept[] = ['build' => (string)$r['build'], 'mod' => (int)$mm['id'], 'title' => (string)$mm['title'], 'purged' => (string)$r['purged']];
+            else $modByTrash[basename((string)$r['trash'])] = $r + ['mod' => (int)$mm['id'], 'title' => (string)$mm['title']];
+        }
+        usort($modKept, fn($a, $b) => (int)$b['build'] <=> (int)$a['build']);
+    }
+    $modCounts = archive_counts('mods');
+    foreach ($modKept as &$k) $k['count'] = (int)($modCounts[$k['build']] ?? 0);
+    unset($k);
     $byTrash = [];
     foreach ($site as $id => $uses) foreach ($uses as $u) if (!empty($u['removed']) && empty($u['purged'])) $byTrash[basename($u['trash'])] = $u + ['build' => (string)$id];
     $days = (int)env('ARCHIVE_TRASH_DAYS', '30');
@@ -243,7 +335,7 @@ if ($view === 'builds') {
     usort($kept, fn($a, $b) => (int)$b['build'] <=> (int)$a['build']);
 }
 
-$link = fn(array $set) => 'archive.php?' . http_build_query(array_filter(array_merge(['view' => $view === 'trash' ? 'trash' : null, 'show' => $show ?? null, 'q' => $q ?? null], $set), fn($v) => $v !== null && $v !== ''));
+$link = fn(array $set) => 'archive.php?' . http_build_query(array_filter(array_merge(['view' => in_array($view, ['trash', 'mods'], true) ? $view : null, 'show' => $show ?? null, 'q' => $q ?? null], $set), fn($v) => $v !== null && $v !== ''));
 
 admin_head('Archive');
 admin_nav('archive');
@@ -252,6 +344,7 @@ admin_nav('archive');
   <h2>Archive</h2>
   <p class="tabs">
     <a href="archive.php" class="<?= $view === 'builds' ? 'on' : '' ?>">Builds</a>
+    <a href="archive.php?view=mods" class="<?= $view === 'mods' ? 'on' : '' ?>">Mod builds</a>
     <a href="archive.php?view=trash" class="<?= $view === 'trash' ? 'on' : '' ?>">Trash</a>
     <a href="archive.php?view=check" class="<?= $view === 'check' ? 'on' : '' ?>">Check</a>
   </p>
@@ -323,6 +416,60 @@ admin_nav('archive');
   <p class="pager"><?php for ($i = 1; $i <= $pages; $i++): ?><a href="<?= h($link(['page' => $i])) ?>" class="<?= $i === $page ? 'on' : '' ?>"><?= $i ?></a> <?php endfor ?></p>
 <?php endif ?>
 
+<?php elseif ($view === 'mods'): ?>
+  <p class="muted"><?= count($modServer) ?> mod builds on the file server (<?= h(archive_size($totalSize)) ?>), <?= count(array_filter($rows, fn($r) => (bool)$r['uses'])) ?> used on the site.
+    List from <?= h(archive_mod_files_url()) ?>, at most 10 minutes old · <a href="<?= h($link(['fresh' => 1])) ?>">get it again</a></p>
+
+  <div class="archive-problems">
+<?php foreach (MOD_ARCHIVE_PROBLEMS as $k => [$label, $hint]): ?>
+    <a href="<?= h($link(['show' => $k, 'page' => null])) ?>" class="archive-problem<?= $show === $k ? ' on' : '' ?><?= $tally[$k] ? ' has' : '' ?>" title="<?= h($hint) ?>"><strong><?= $tally[$k] ?></strong> <?= h($label) ?></a>
+<?php endforeach ?>
+  </div>
+
+  <form method="get" class="search">
+    <input type="hidden" name="view" value="mods">
+    <select name="show">
+      <option value="problems"<?= $show === 'problems' ? ' selected' : '' ?>>With a problem (<?= count(array_filter($rows, fn($r) => (bool)$r['problems'])) ?>)</option>
+      <option value="all"<?= $show === 'all' ? ' selected' : '' ?>>All mod builds (<?= count($rows) ?>)</option>
+<?php foreach (MOD_ARCHIVE_PROBLEMS as $k => [$label]): ?>
+      <option value="<?= $k ?>"<?= $show === $k ? ' selected' : '' ?>><?= h($label) ?> (<?= $tally[$k] ?>)</option>
+<?php endforeach ?>
+    </select>
+    <input type="search" name="q" value="<?= h($q) ?>" placeholder="Build number, mod or file">
+    <button>Show</button>
+  </form>
+
+  <table class="list archive-list">
+    <tr><th>Build</th><th>File</th><th>Mod</th><th>MD5</th><th>⤓</th><th>Problems</th></tr>
+<?php foreach ($shownPage as $r): $s = $r['server']; ?>
+    <tr>
+      <td><a href="<?= h(mod_build_url($r['id'])) ?>" target="_blank" rel="noopener"><strong><?= h($r['id']) ?></strong></a></td>
+      <td><?php if ($s): ?><?= h($s['primary']) ?><br><span class="muted"><?= h(archive_size((int)$s['size'])) ?><?= count($s['files']) > 1 ? ' · ' . count($s['files']) . ' files' : '' ?></span><?php else: ?><span class="muted">not on the file server</span><?php endif ?></td>
+      <td>
+<?php foreach ($r['uses'] as $u): ?>
+        <a href="mods.php?id=<?= (int)$u['mod'] ?>"><?= h($u['title']) ?></a> <span class="muted"><?= h(trim($u['label'] . ' ' . $u['version'])) ?><?= $u['hidden'] ? ' · hidden download' : '' ?><?= $u['modHidden'] ? ' · mod hidden' : '' ?></span><br>
+<?php endforeach ?>
+<?php foreach ($r['removed'] as $u): ?>
+        <span class="muted">removed from <a href="mods.php?id=<?= (int)$u['mod'] ?>"><?= h($u['title']) ?></a> <?= h($u['at']) ?><?= $u['purged'] ? ' (deleted for good)' : '' ?></span><br>
+<?php endforeach ?>
+      </td>
+      <td class="mono"><?php if (!$r['md5']): ?><span class="muted">—</span><?php else: foreach ($r['md5'] as $m): ?><span class="md5" title="<?= h($m) ?> (click to copy)" data-copy="<?= h($m) ?>"><?= h(substr($m, 0, 8)) ?>…</span><?php endforeach; endif ?></td>
+      <td><?= $r['count'] !== null ? number_format((int)$r['count']) : '' ?></td>
+      <td class="problems"><?php foreach ($r['problems'] as $p): ?><span class="tag tag--open" title="<?= h(MOD_ARCHIVE_PROBLEMS[$p][1]) ?>"><?= h(MOD_ARCHIVE_PROBLEMS[$p][0]) ?></span><?php endforeach ?></td>
+    </tr>
+<?php endforeach ?>
+<?php if (!$shownPage): ?><tr><td colspan="6" class="muted">Nothing here<?= $show === 'problems' ? ': no problems found' : '' ?>.</td></tr><?php endif ?>
+  </table>
+<?php if ($pages > 1): ?>
+  <p class="pager"><?php for ($i = 1; $i <= $pages; $i++): ?><a href="<?= h($link(['page' => $i])) ?>" class="<?= $i === $page ? 'on' : '' ?>"><?= $i ?></a> <?php endfor ?></p>
+<?php endif ?>
+  <p class="muted">Removed mod builds are in the <a href="archive.php?view=trash">Trash</a>.</p>
+<?php if ($canManage && fb_mods_enabled()): fb_collection('mods'); $lastModId = fb_last_build_id(); fb_collection('games'); ?>
+  <h3>Mod build numbers</h3>
+  <p class="muted"><?= $lastModId >= 0 ? 'The last number given out is ' . $lastModId . '; ' : 'No number given out yet; ' ?>the next mod upload gets <?= max($lastModId + 1, $rows ? max(array_map(fn($r) => (int)$r['id'], $rows)) + 1 : 0) ?> (unless a higher one is in use).</p>
+<?php endif ?>
+
+
 <?php elseif ($view === 'check'): ?>
   <p class="muted">Live from this web server (<?= h(site_url()) ?>): can it reach the archive, the file server and the sheet, and are its limits right for uploading? <a href="archive.php?view=check">Check again</a></p>
   <table class="list archive-list archive-check">
@@ -364,6 +511,44 @@ admin_nav('archive');
 <?php endforeach ?>
 <?php if (!$trash): ?><tr><td colspan="5" class="muted">The trash is empty.</td></tr><?php endif ?>
   </table>
+<?php if (fb_mods_enabled()): ?>
+  <h3>Mod builds in the trash</h3>
+  <p class="muted">Removed mod builds wait in <?= h(fb_trash_path()) ?> of the mods folder<?= $days > 0 ? ' and are deleted for good after ' . $days . ' days' : '' ?>. Their number is never given out again.</p>
+  <table class="list archive-list">
+    <tr><th>Folder</th><th>Mod</th><th>Removed</th><th>Deleted for good</th><th></th></tr>
+<?php foreach ($modTrash as $folder => $modified): $folder = (string)$folder; $u = $modByTrash[$folder] ?? null; ?>
+    <tr>
+      <td><strong><?= h($folder) ?></strong></td>
+      <td><?= $u ? '<a href="mods.php?id=' . (int)$u['mod'] . '">' . h($u['title']) . '</a>' : '<span class="muted">not from a mod on the site</span>' ?></td>
+      <td><?= $u ? h((string)$u['at']) . ' <span class="muted">by ' . h((string)($u['by'] ?? '')) . '</span>' : h(substr((string)$modified, 0, 16)) ?></td>
+      <td><?= $u && $days > 0 && ($u['at'] ?? '') !== '' ? h(gmdate('Y-m-d', strtotime($u['at'] . ' UTC') + $days * 86400)) : '<span class="muted">—</span>' ?></td>
+      <td class="actions">
+<?php if ($canManage): ?>
+<?php if ($u): ?>
+        <button type="button" class="small" data-archive-do="restore" data-collection="mods" data-game="<?= (int)$u['mod'] ?>" data-build="<?= h((string)$u['build']) ?>">Restore</button>
+<?php endif ?>
+        <button type="button" class="small danger" data-archive-do="purge" data-collection="mods" data-trash="<?= h($folder) ?>" data-game="<?= $u ? (int)$u['mod'] : '' ?>" data-build="<?= h((string)($u['build'] ?? '')) ?>">Delete for good</button>
+<?php endif ?>
+      </td>
+    </tr>
+<?php endforeach ?>
+<?php if (!$modTrash): ?><tr><td colspan="5" class="muted">No removed mod builds.</td></tr><?php endif ?>
+  </table>
+<?php if ($modKept): ?>
+  <h4>Mod builds deleted for good</h4>
+  <p class="muted">Gone from the file server, but their number is kept so it's never given out again (links to it may exist). For a test you can forget it: the number can then be used again.</p>
+  <table class="list archive-list">
+    <tr><th>Build</th><th>Mod</th><th>Deleted for good</th><th>Downloads</th><th></th></tr>
+<?php foreach ($modKept as $k): ?>
+    <tr><td><strong><?= h($k['build']) ?></strong> <span class="muted"><?= h(mod_build_url($k['build'])) ?></span></td>
+      <td><a href="mods.php?id=<?= (int)$k['mod'] ?>"><?= h($k['title']) ?></a></td>
+      <td><?= h($k['purged']) ?></td>
+      <td><?= number_format($k['count']) ?></td>
+      <td class="actions"><?php if ($canManage): ?><button type="button" class="small danger" data-archive-do="forget" data-collection="mods" data-game="<?= (int)$k['mod'] ?>" data-build="<?= h($k['build']) ?>" data-count="<?= $k['count'] ?>">Forget</button><?php endif ?></td></tr>
+<?php endforeach ?>
+  </table>
+<?php endif ?>
+<?php endif ?>
 <?php if ($kept): ?>
   <h3>Deleted for good</h3>
   <p class="muted">These builds are gone from the file server, but their build id is kept so it's never given out again (links and download counts to it exist). For a test you can forget it: the id can then be used again and its row in the sheet is deleted.</p>
@@ -382,5 +567,5 @@ admin_nav('archive');
 <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=19"></script>
+<script src="admin.js?v=31"></script>
 </body></html>

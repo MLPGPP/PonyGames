@@ -64,6 +64,14 @@ $mods = (($upload['collection'] ?? $in['collection'] ?? '') === 'mods');
 fb_collection($mods ? 'mods' : 'games');
 if ($mods && !fb_mods_enabled()) out(['error' => 'The file server has no folder for mods yet: make a source called "m" for the FileBrowser user (or set FILEBROWSER_MODS_SOURCE in .env).'], 400);
 $kind = $mods ? 'mod' : 'game';
+/** Where a running upload notes how far its pieces got (for 'status') */
+function upload_progress_file(string $token): string
+{
+    $dir = dirname(community_db_path()) . '/upload-progress';
+    if (!is_dir($dir)) @mkdir($dir, 0770, true);
+    foreach (glob($dir . '/*.json') ?: [] as $f) if (filemtime($f) < time() - 86400) @unlink($f);
+    return $dir . '/' . hash('sha256', $token) . '.json';
+}
 /** The download link of a build */
 $buildUrl = fn($id) => $mods ? mod_build_url($id) : 'https://games.mare.by/' . $id;
 /** The mod or game an upload is for, as Discord shows it */
@@ -82,18 +90,14 @@ try {
             $old = [];
             if ($replace !== '') {
                 // a new file for an existing build: same folder, same id
-                if (!preg_match('/^\d+$/', $replace) || !in_array((int)$replace, fb_numbered_folders(fb_builds_path()), true)) {
+                if (!preg_match('/^\d+$/', $replace) || !(archive_build_exists((int)$replace) ?? fb_build_folder_exists((int)$replace))) {
                     out(['error' => 'Build ' . $replace . ' is not on the file server; clear its build id to upload as a new build.'], 400);
                 }
                 $build = (int)$replace;
                 $old = fb_files(fb_builds_path() . '/' . $build);
             } else {
                 // the next free build id; when someone else just took it, the one after
-                $build = fb_next_build_id($mods ? all_mods() : all_games());
-                for ($try = 0; ; $try++) {
-                    try { fb_make_folder(fb_builds_path() . '/' . $build); break; }
-                    catch (RuntimeException $e) { if ($try >= 5 || !str_contains($e->getMessage(), '409')) throw $e; $build++; }
-                }
+                $build = fb_new_build_folder($mods ? all_mods() : all_games());
             }
             $token = bin2hex(random_bytes(16));
             // a new file for a build first goes in under a hidden name: the old one stays until the new one is checked
@@ -110,9 +114,27 @@ try {
             $piece = (string)file_get_contents('php://input');
             if ($piece === '') out(['error' => 'This piece arrived empty (is it bigger than the server allows?).'], 400);
             if ($offset < 0 || $offset + strlen($piece) > $up['size']) out(['error' => 'This piece does not fit in the file.'], 400);
-            @set_time_limit(600);
-            $res = fb_upload_chunk(fb_builds_path() . '/' . $up['build'] . '/' . ($up['tmp'] ?? $up['name']), $offset, $up['size'], $up['session'], $piece, !empty($up['replace']));
-            out(['offset' => (int)($res['offset'] ?? $offset + strlen($piece)), 'complete' => !empty($res['complete'])]);
+            @set_time_limit(1800);
+            ignore_user_abort(true); // when Cloudflare gives up after 100 s, the piece still goes on to the file server
+            $progress = upload_progress_file((string)($_SERVER['HTTP_X_UPLOAD_TOKEN'] ?? ''));
+            @file_put_contents($progress, json_encode(['busy' => [$offset, $offset + strlen($piece)], 'at' => time()] + (json_decode((string)@file_get_contents($progress), true) ?: [])), LOCK_EX);
+            try {
+                $res = fb_upload_chunk(fb_builds_path() . '/' . $up['build'] . '/' . ($up['tmp'] ?? $up['name']), $offset, $up['size'], $up['session'], $piece, !empty($up['replace']));
+            } catch (Throwable $e) {
+                @file_put_contents($progress, json_encode(['error' => $e->getMessage(), 'at' => time()] + (json_decode((string)@file_get_contents($progress), true) ?: [])), LOCK_EX);
+                throw $e;
+            }
+            $reached = (int)($res['offset'] ?? $offset + strlen($piece));
+            @file_put_contents($progress, json_encode(['done' => max($reached, $offset + strlen($piece)), 'at' => time()]), LOCK_EX);
+            out(['offset' => $reached, 'complete' => !empty($res['complete'])]);
+
+        case 'status':
+            // a piece whose answer didn't come back (Cloudflare stops waiting after 100 s): did it arrive?
+            $token = (string)($in['token'] ?? '');
+            if (!isset($_SESSION['build_uploads'][$token])) out(['error' => 'This upload is unknown or too old.'], 400);
+            session_write_close();
+            $p = json_decode((string)@file_get_contents(upload_progress_file($token)), true) ?: [];
+            out(['done' => (int)($p['done'] ?? 0), 'busy' => $p['busy'] ?? null, 'error' => null, 'failed' => $p['error'] ?? null]);
 
         case 'finish':
             $token = (string)($in['token'] ?? '');
@@ -129,7 +151,7 @@ try {
             if ($theirs !== '' && $theirs !== $md5) $broken[] = 'MD5 on the server ' . $md5 . ', on your computer ' . $theirs;
             if ($broken) {
                 // broken on the way: throw it away (a replaced build keeps its old file)
-                if (empty($up['replace'])) fb_delete($dir); else fb_delete($tmp);
+                if (empty($up['replace']) && !array_diff(fb_files($dir), [$up['tmp'] ?? $up['name'], $up['name']])) fb_delete($dir); else fb_delete($tmp);
                 unset($_SESSION['build_uploads'][$token]);
                 out(['error' => 'The upload arrived broken (' . implode(', ', $broken) . '), so it was thrown away'
                     . (empty($up['replace']) ? '' : ' and build ' . $up['build'] . ' keeps its old file') . '. Please upload it again.'], 422);
@@ -170,7 +192,12 @@ try {
             $token = (string)($in['token'] ?? '');
             $up = $_SESSION['build_uploads'][$token] ?? null;
             if ($up) {
-                if (empty($up['replace'])) fb_delete(fb_builds_path() . '/' . $up['build']); // the new, empty build
+                if (empty($up['replace'])) {
+                    // the new build: the whole folder only when nothing else is in it, else just the half file
+                    $dir = fb_builds_path() . '/' . $up['build'];
+                    $others = array_diff(fb_files($dir), [$up['tmp'] ?? $up['name'], $up['name']]);
+                    fb_delete($others ? $dir . '/' . ($up['tmp'] ?? $up['name']) : $dir);
+                }
                 elseif (($up['tmp'] ?? $up['name']) !== $up['name'] || !in_array($up['name'], $up['old'], true)) fb_delete(fb_builds_path() . '/' . $up['build'] . '/' . ($up['tmp'] ?? $up['name'])); // never the old file
                 unset($_SESSION['build_uploads'][$token]);
             }
@@ -270,9 +297,10 @@ try {
             if (!admin_can_manage_accounts()) out(['error' => 'Only the owner and admins may do this.'], 403);
             $gid = (string)($in['game'] ?? '');
             $build = (string)($in['build'] ?? '');
-            $data = load_content('games');
+            $file = $mods ? 'mods' : 'games'; // a mod build: its number in the mods folder is free again
+            $data = load_content($file);
             $found = false;
-            foreach ($data['games'] as &$g) {
+            foreach ($data[$file] as &$g) {
                 if ((string)$g['id'] !== $gid) continue;
                 $keep = [];
                 foreach ((array)($g['removedBuilds'] ?? []) as $r) {
@@ -283,8 +311,8 @@ try {
                 $title = $g['title'];
             }
             unset($g);
-            if (!$found) out(['error' => 'Build ' . $build . ' is not a build deleted for good of this game.'], 400);
-            save_content('games', $data, '#' . $gid . ' ' . ($title ?? '') . ': forgot build ' . $build . ' (its id can be used again)');
+            if (!$found) out(['error' => 'Build ' . $build . ' is not a build deleted for good of this ' . $kind . '.'], 400);
+            save_content($file, $data, ($mods ? 'mod ' : '') . '#' . $gid . ' ' . ($title ?? '') . ': forgot build ' . $build . ' (its ' . ($mods ? 'number' : 'id') . ' can be used again)');
             out(['ok' => true]);
 
         case 'restore-folder':
@@ -294,6 +322,49 @@ try {
             if (in_array((int)$m[1], fb_numbered_folders(fb_builds_path()), true)) out(['error' => 'There already is a build ' . $m[1] . ' on the file server.'], 400);
             fb_move(fb_trash_path() . '/' . $folder, fb_builds_path() . '/' . $m[1]);
             out(['ok' => true]);
+
+        case 'uploaddiag':
+            // diagnosis: the running uploads' notes, and what is in the numbered folders (with sizes)
+            session_write_close();
+            $notes = [];
+            foreach (glob(dirname(community_db_path()) . '/upload-progress/*.json') ?: [] as $f) $notes[] = ['age' => time() - filemtime($f), 'note' => json_decode((string)file_get_contents($f), true)];
+            $folders = [];
+            foreach (fb_numbered_folders(fb_builds_path()) as $n) {
+                if (count($folders) >= 8) break;
+                [$code, $res] = fb_call('GET', '/api/resources/items', ['source' => fb_source(), 'path' => fb_builds_path() . '/' . $n . '/'], null, [], 20);
+                $folders[$n] = $code . ' ' . mb_substr(is_array($res) ? json_encode($res) : (string)$res, 0, 400);
+            }
+            out(['notes' => $notes, 'folders' => $folders, 'sessionUploads' => count($_SESSION['build_uploads'] ?? [])]);
+
+        case 'idtest':
+            // diagnosis (no folder is made): how long each step of "Getting a build id" takes
+            session_write_close();
+            $steps = [];
+            $time = function (string $name, callable $fn) use (&$steps) {
+                $t = microtime(true);
+                try { $r = $fn(); $steps[] = [$name, (int)round((microtime(true) - $t) * 1000), $r]; return $r; }
+                catch (Throwable $e) { $steps[] = [$name, (int)round((microtime(true) - $t) * 1000), 'ERROR ' . $e->getMessage()]; return null; }
+            };
+            $time('sources', fn() => fb_user_sources());
+            $time('source', fn() => fb_source() . ' ' . fb_builds_path());
+            $time('trash list', fn() => count(fb_numbered_folders(fb_trash_path())));
+            $next = $time('next id (no full list)', fn() => fb_next_build_id_why($mods ? all_mods() : all_games(), false));
+            if (is_array($next)) {
+                $id = (int)$next[0];
+                $time('raw answer for folder ' . $id, function () use ($id) {
+                    [$code, $res] = fb_call('GET', '/api/resources/items', ['source' => fb_source(), 'path' => fb_builds_path() . '/' . $id . '/', 'only' => 'folders'], null, [], 20);
+                    return 'HTTP ' . $code . ' ' . mb_substr(is_array($res) ? json_encode($res) : (string)$res, 0, 200);
+                });
+                $time('archive API: build 999999999', fn() => var_export(archive_build_exists(999999999), true));
+                $time('archive API: build ' . $id, fn() => var_export(archive_build_exists($id), true));
+                $time('kept answer', fn() => (string)@file_get_contents(dirname(community_db_path()) . '/build-ids.json'));
+                $time('archive list max', fn() => archive_listed_max());
+                $time('raw answer for folder 999999', function () {
+                    [$code, $res] = fb_call('GET', '/api/resources/items', ['source' => fb_source(), 'path' => fb_builds_path() . '/999999/', 'only' => 'folders'], null, [], 20);
+                    return 'HTTP ' . $code . ' ' . mb_substr(is_array($res) ? json_encode($res) : (string)$res, 0, 200);
+                });
+            }
+            out(['steps' => $steps]);
 
         case 'selftest':
             // Archive → Check: write a small test file in pieces in the trash folder, check its MD5, delete it again
@@ -319,9 +390,29 @@ try {
             });
             $ok = $ok && $step('Upload a test file in 2 pieces', function () use ($dir, $data) {
                 $session = 'pgtest' . bin2hex(random_bytes(8));
+                $t = microtime(true);
                 fb_upload_chunk($dir . '/test.bin', 0, strlen($data), $session, substr($data, 0, 100000));
                 $r = fb_upload_chunk($dir . '/test.bin', 100000, strlen($data), $session, substr($data, 100000));
-                return empty($r['complete']) ? 'uploaded (the file server did not say "complete", but that is fine for older versions)' : 'complete';
+                // how fast this server gets files to the file server (an upload goes at this speed)
+                $kbs = (int)round(strlen($data) / 1024 / max(0.01, microtime(true) - $t));
+                $speed = $kbs . ' KB/s from this server to the file server' . ($kbs < 300 ? ' — slow: a 100 MB build takes about ' . (int)ceil(102400 / max(1, $kbs) / 60) . ' minutes' : '');
+                return (empty($r['complete']) ? 'uploaded (the file server did not say "complete", but that is fine for older versions)' : 'complete') . ' · ' . $speed;
+            });
+            // where the time goes: the wait per request, the speed of one big piece, and of 3 pieces at once
+            if ($ok) $step('Speed test: wait per request, one 512 KB piece, and 3 pieces of 256 KB at the same time', function () use ($dir) {
+                $t = microtime(true);
+                fb_call('GET', '/api/resources/items', ['source' => fb_source(), 'path' => $dir . '/', 'only' => 'files'], null, [], 30);
+                $wait = microtime(true) - $t;
+                $big = random_bytes(512 << 10);
+                $t = microtime(true);
+                fb_upload_chunk($dir . '/speed1.bin', 0, strlen($big), 'pgspeed' . bin2hex(random_bytes(8)), $big);
+                $one = microtime(true) - $t;
+                $par = fb_upload_parallel_test($dir, 3, 256 << 10);
+                $kb = fn(float $bytes, float $secs) => (int)round($bytes / 1024 / max(0.01, $secs));
+                $oneKbs = $kb(512 << 10, $one);
+                $parKbs = $kb(3 * (256 << 10), $par);
+                $hint = $parKbs > $oneKbs * 1.6 ? ' → several pieces at once is clearly faster: the line limits each connection' : ' → pieces at once don\'t help: the line itself is this fast';
+                return 'wait per request ' . (int)round($wait * 1000) . ' ms · one 512 KB piece ' . $oneKbs . ' KB/s · 3 at once ' . $parKbs . ' KB/s together' . $hint;
             });
             $ok = $ok && $step('Let the file server work out the MD5', function () use ($dir, $data) {
                 $md5 = fb_md5($dir . '/test.bin');

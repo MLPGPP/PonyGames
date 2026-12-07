@@ -492,7 +492,7 @@ if ($editing):
   <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=19"></script>
+<script src="admin.js?v=31"></script>
 <script src="/js/shot-editor.js?v=1"></script>
 <script src="screenshots.js?v=3"></script>
 </body></html>

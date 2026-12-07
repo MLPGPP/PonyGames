@@ -77,6 +77,25 @@ document.addEventListener("submit", (e) => {
   if (btn) setTimeout(() => { btn.disabled = true; btn.textContent = form.dataset.busy; });
 });
 
+/**
+ * The answer of admin/builds.php. When it isn't the site's JSON, something in between answered
+ * (Cloudflare, nginx or the aaPanel firewall): say who, and what its page says, so it can be found.
+ */
+async function readAnswer(res) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    const title = (text.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+    // through Cloudflare every answer has its header; nginx's own error pages say "nginx" at the bottom
+    const nginx = /<center>\s*nginx/i.test(text) ? "nginx" : "";
+    const viaCf = res.headers.get("cf-ray") ? " via Cloudflare" : "";
+    const who = (nginx || (viaCf ? "Cloudflare" : res.headers.get("server") || "the web server")) + (nginx ? viaCf : "");
+    console.warn(`builds.php: HTTP ${res.status} from ${who}, not from the site:`, text.slice(0, 2000));
+    return { error: `HTTP ${res.status} from ${who}${title ? ` (“${title.trim()}”)` : ""}, the request didn't reach the site` };
+  }
+}
+
 // games and mods: upload a build to the archive's file server, piece by piece (admin/builds.php)
 (() => {
   const rows = document.querySelector("[data-builds-game]");
@@ -91,8 +110,7 @@ document.addEventListener("submit", (e) => {
       headers: { "X-CSRF": csrf, ...(body instanceof Blob ? {} : { "Content-Type": "application/json" }), ...headers },
       body: body instanceof Blob ? body : JSON.stringify(body || {}),
     });
-    let data = {};
-    try { data = await res.json(); } catch { data = { error: `The server answered HTTP ${res.status}.` }; }
+    const data = await readAnswer(res);
     if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   };
@@ -168,24 +186,52 @@ document.addEventListener("submit", (e) => {
       set(existing ? `Replacing the file of build ${existing}…` : "Getting a build id…");
       const start = await call("start", { game, name: file.name, size: file.size, build: existing });
       token = start.token;
+      set(`Build ${start.build}: uploading ${mb(file.size)}…`);
       let offset = 0;
       const md5 = new Md5(); // of the file on this computer, to check what arrived
+      // Every piece has to be done within Cloudflare's 100 seconds, and the server passes it on to the
+      // file server only as fast as its connection allows. So start small, measure, and make the
+      // pieces as big as fits in about 25 seconds (at most what the server takes, start.chunk).
+      let size = Math.min(start.chunk, 1024 * 1024); // pieces of 1 MB: the line to the file server is ~7× faster for small pieces than for one big one (Archive → Check speed test)
+      let speed = 0; // bytes per second, as measured
       while (offset < file.size) {
         if (cancelled) throw new Error("cancelled");
-        const piece = file.slice(offset, offset + start.chunk);
+        const piece = file.slice(offset, offset + size);
+        const tPiece = performance.now();
         md5.update(new Uint8Array(await piece.arrayBuffer()));
         let done = null;
         for (let attempt = 1; !done; attempt++) {
           try {
             done = await call("chunk", piece, { "X-Upload-Token": token, "X-Upload-Offset": String(offset), "Content-Type": "application/octet-stream" });
           } catch (err) {
+            // Cloudflare stops waiting after 100 s, but the server goes on sending the piece to the
+            // file server: don't send it again, wait until the server says it arrived
+            if (/didn't reach the site/.test(err.message)) {
+              const end = offset + piece.size;
+              const waitFrom = performance.now();
+              while (!done) {
+                if (cancelled) throw new Error("cancelled");
+                await new Promise((r) => setTimeout(r, 5000));
+                let st = null;
+                try { st = await call("status", { token }); } catch { /* ask again */ }
+                if (st?.failed) throw new Error(st.failed);
+                if (st && st.done >= end) { done = { offset: end }; break; }
+                if (performance.now() - waitFrom > 30 * 60 * 1000) throw err;
+                set(`Build ${start.build}: the file server is still receiving ${mb(offset)}–${mb(end)} of ${mb(file.size)} (slow line, ${Math.round((performance.now() - waitFrom) / 1000) + 100} s so far)…`);
+              }
+              break;
+            }
             if (attempt >= 4) throw err; // a short hiccup: try that piece again
             set(`Retrying… (${err.message})`);
             await new Promise((r) => setTimeout(r, 2000 * attempt));
           }
         }
         offset += piece.size;
-        set(`Build ${start.build}: ${mb(offset)} of ${mb(file.size)} (${Math.floor((offset / file.size) * 100)}%)`);
+        const secs = Math.max(0.2, (performance.now() - tPiece) / 1000);
+        speed = speed ? speed * 0.5 + (piece.size / secs) * 0.5 : piece.size / secs;
+        const left = speed > 0 ? Math.round((file.size - offset) / speed) : 0;
+        const eta = left > 90 ? ` · about ${Math.round(left / 60)} min left` : left > 5 ? ` · about ${left} s left` : "";
+        set(`Build ${start.build}: ${mb(offset)} of ${mb(file.size)} (${Math.floor((offset / file.size) * 100)}%) · ${Math.round(speed / 1024)} KB/s${eta}`);
       }
       const mine = md5.hex();
       set(`Build ${start.build}: checking that the file arrived whole (MD5)…`);
@@ -282,8 +328,7 @@ document.addEventListener("submit", (e) => {
   const csrf = page.dataset.csrf;
   const call = async (action, body) => {
     const res = await fetch(`builds.php?action=${action}`, { method: "POST", headers: { "X-CSRF": csrf, "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-    let data = {};
-    try { data = await res.json(); } catch { data = { error: `The server answered HTTP ${res.status}.` }; }
+    const data = await readAnswer(res);
     if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   };
@@ -303,14 +348,14 @@ document.addEventListener("submit", (e) => {
     const name = btn.dataset.trash || btn.dataset.build;
     const ask = {
       purge: `Delete ${name} for good?\n\nThe folder is deleted from the file server and can't be restored. If the build never had a download (a test), its build id can be used again; otherwise it is never given out again.`,
-      restore: `Restore build ${btn.dataset.build}? Its download comes back on the game.`,
+      restore: `Restore build ${btn.dataset.build}? Its download comes back on the ${btn.dataset.collection === "mods" ? "mod" : "game"}.`,
       "restore-folder": `Put ${name} back in the builds folder? (No game on the site has it; add a download for it yourself.)`,
-      forget: `Forget build ${btn.dataset.build}?\n\nIts id can then be given to a new upload, and its row in the sheet is deleted.${Number(btn.dataset.count) ? `\n\nIt has ${btn.dataset.count} downloads: links to it out there would then lead to the new build.` : ""}`,
+      forget: btn.dataset.collection === "mods" ? `Forget mod build ${btn.dataset.build}?\n\nIts number can then be given to a new mod upload: a link to it out there would then lead to the new file.${Number(btn.dataset.count) ? `\n\nIt has ${btn.dataset.count} downloads.` : ""}` : `Forget build ${btn.dataset.build}?\n\nIts id can then be given to a new upload, and its row in the sheet is deleted.${Number(btn.dataset.count) ? `\n\nIt has ${btn.dataset.count} downloads: links to it out there would then lead to the new build.` : ""}`,
     }[what];
     if (ask && !window.confirm(ask)) return;
     btn.disabled = true;
     try {
-      await call(what, { trash: btn.dataset.trash, game: btn.dataset.game, build: btn.dataset.build });
+      await call(what, { trash: btn.dataset.trash, game: btn.dataset.game, build: btn.dataset.build, collection: btn.dataset.collection || "games" });
       window.location.reload();
     } catch (err) {
       btn.disabled = false;

@@ -748,3 +748,5 @@ label.chip--small span { padding: .15rem .55rem; font-size: .78rem; }
 .dlrow__os { gap: .3rem; align-items: center; }
 .chips--black label.chip input:checked + span { background: #0a0a0d; border-color: #6b6b85; color: #eaeaea; }
 .editor label[hidden], .editor [data-other-field][hidden] { display: none; }
+/* Archive: mod builds with a problem */
+tr.mod-build--problem td { background: rgba(224, 161, 0, .10); }

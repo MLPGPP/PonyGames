@@ -251,18 +251,16 @@ const MOD_DISTRIBUTORS = [
     'games.mare.by' => 'Archive',
 ];
 
-/** The download link of a mod build (its own numbers, in the mods folder of the archive) */
+/** The download link of a mod build: its own numbers, in the archive's mods folder (as a game build is games.mare.by/<id>) */
 function mod_build_url(int|string $id): string
 {
-    return str_replace('{id}', (string)$id, env('MOD_BUILD_URL', 'https://games.mare.by/m/{id}'));
+    return 'https://games.mare.by/m/' . $id;
 }
 
 /** The mod build number in a link like mod_build_url() makes, or '' */
 function mod_build_from_url(string $url): string
 {
-    [$before, $after] = array_pad(explode('{id}', env('MOD_BUILD_URL', 'https://games.mare.by/m/{id}'), 2), 2, '');
-    $re = '#^' . preg_quote(preg_replace('#^https?://#', '', $before), '#') . '(\d+)' . preg_quote($after, '#') . '$#i';
-    return preg_match($re, preg_replace('#^https?://#', '', trim($url)), $m) ? $m[1] : '';
+    return preg_match('#^(?:https?://)?games\.mare\.by/m/(\d+)$#i', trim($url), $m) ? $m[1] : '';
 }
 
 /** The distributing platform of a link (Modrinth, CurseForge…), or 'Website' */

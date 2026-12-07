@@ -22,8 +22,7 @@
  *   FILEBROWSER_MODS_SOURCE      the source with the mod builds (default: the user's source "m" or "mods")
  *   FILEBROWSER_MODS_PATH        folder with the numbered mod folders within it (default /)
  *   FILEBROWSER_MODS_TRASH_PATH  folder for removed mod builds (default /_removed)
- *   MOD_BUILD_URL                the download link of a mod build, {id} = its number
- *                                (default https://games.mare.by/m/{id}; see mod_build_url())
+ * A mod build is downloaded from games.mare.by/m/<number> (inc/mods.php mod_build_url()).
  */
 
 declare(strict_types=1);
@@ -125,7 +124,8 @@ function fb_call(string $method, string $endpoint, array $query = [], $body = nu
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CONNECTTIMEOUT => 10,
         CURLOPT_TIMEOUT => $timeout,
-        CURLOPT_HTTPHEADER => array_merge(['Authorization: Bearer ' . env('FILEBROWSER_TOKEN')], $headers),
+        // "Expect:" off: curl would wait up to a second before sending each piece
+        CURLOPT_HTTPHEADER => array_merge(['Authorization: Bearer ' . env('FILEBROWSER_TOKEN'), 'Expect:'], $headers),
     ];
     if (is_string($body)) $opts[CURLOPT_POSTFIELDS] = $body;
     curl_setopt_array($ch, $opts);
@@ -177,24 +177,119 @@ function fb_next_build_id(array $games): int
 }
 
 /** The next build id, and what holds the one before it: [id, why] */
-function fb_next_build_id_why(array $games): array
+function fb_next_build_id_why(array $games, bool $listBuilds = true): array
 {
-    $max = 0;
+    $max = -1; // nothing yet: the first build is 0 (as with games and Flash)
     $why = '';
-    $see = function (int $n, string $what) use (&$max, &$why): void { if ($n > $max) { $max = $n; $why = $what; } elseif ($n === $max && $why === '') $why = $what; };
-    foreach (fb_numbered_folders(fb_builds_path()) as $n) $see((int)$n, 'a folder in the builds folder');
+    $see = function (int $n, string $what) use (&$max, &$why): void { if ($n < 0) return; if ($n > $max) { $max = $n; $why = $what; } elseif ($n === $max && $why === '') $why = $what; };
+    if ($listBuilds) {
+        $folders = fb_numbered_folders(fb_builds_path());
+        foreach ($folders as $n) $see((int)$n, 'a folder in the builds folder');
+        if ($folders) fb_note_build_id(max($folders)); // so a quick upload start knows it too
+    }
+    else $see(fb_last_build_id(), 'the last build id given out');
     foreach (fb_numbered_folders(fb_trash_path()) as $n) $see((int)$n, 'a folder in the trash');
     foreach ($games as $g) {
         $t = '"' . ($g['title'] ?? '?') . '" (#' . ($g['id'] ?? '?') . ')';
         foreach ((array)($g['downloads'] ?? []) as $d) {
-            if (preg_match('#(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $m)) $see((int)$m[1], 'a download of ' . $t);
+            $url = (string)($d['url'] ?? '');
+            if (fb_collection() === 'mods' ? preg_match('#games\.mare\.by/m/(\d+)$#', $url, $m) : preg_match('#(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', $url, $m)) $see((int)$m[1], 'a download of ' . $t);
             if (isset($d['build']) && is_numeric($d['build'])) $see((int)$d['build'], 'a download of ' . $t);
         }
         foreach ((array)($g['removedBuilds'] ?? []) as $r) {
             if (isset($r['build']) && is_numeric($r['build'])) $see((int)$r['build'], 'a removed build of ' . $t . (!empty($r['purged']) ? ', deleted for good (Archive → Trash can forget it)' : ', in the trash'));
         }
     }
-    return [$max + 1, $max ? $max . ' is ' . $why : ''];
+    return [$max + 1, $max >= 0 ? $max . ' is ' . $why : ''];
+}
+
+/** The last build id this site gave out, per collection (kept in build-ids.json) */
+function fb_last_build_id(): int
+{
+    $file = dirname(community_db_path()) . '/build-ids.json';
+    $data = is_file($file) ? json_decode((string)@file_get_contents($file), true) : null;
+    return (int)($data[fb_collection()] ?? -1); // -1: none given out yet
+}
+
+function fb_note_build_id(int $id): void
+{
+    $file = dirname(community_db_path()) . '/build-ids.json';
+    $data = is_file($file) ? (json_decode((string)@file_get_contents($file), true) ?: []) : [];
+    if ($id > (int)($data[fb_collection()] ?? -1)) {
+        $data[fb_collection()] = $id;
+        @file_put_contents($file, json_encode($data), LOCK_EX);
+    }
+}
+
+/** Is there a folder with this name in the builds folder? (one small request) */
+function fb_build_folder_exists(int $id): bool
+{
+    [$code, $res] = fb_call('GET', '/api/resources/items', ['source' => fb_source(), 'path' => fb_builds_path() . '/' . $id . '/', 'only' => 'folders'], null, [], 20);
+    if (fb_missing($code, $res)) return false;
+    if ($code !== 200) throw fb_error('Could not look at folder ' . $id, $code, $res);
+    return true;
+}
+
+/**
+ * Is build <id> on the archive? Asked the archive itself (games.mare.by/<id>, or
+ * games.mare.by/m/<id> for mods) with one quick HEAD request, not over the slow line
+ * to FileBrowser. true / false, or null when the archive didn't give a clear answer.
+ */
+function archive_build_exists(int $id): ?bool
+{
+    $url = 'https://games.mare.by/' . (fb_collection() === 'mods' ? 'm/' : '') . $id;
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_CONNECTTIMEOUT => 5, CURLOPT_TIMEOUT => 10, CURLOPT_USERAGENT => 'PonyGames (' . site_url() . ')']);
+    curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    curl_close($ch);
+    if ($code === 404) return false;
+    if ($code >= 200 && $code < 400) return true;
+    return null;
+}
+
+/** The highest build number in the archive's own list (games.mare.by/files or /m/files), when the site has a copy of it */
+function archive_listed_max(): int
+{
+    $file = dirname(community_db_path()) . (fb_collection() === 'mods' ? '/archive-mod-files.json' : '/archive-files.json');
+    $data = is_file($file) ? json_decode((string)@file_get_contents($file), true) : null;
+    $ids = array_map('intval', array_keys((array)($data['builds'] ?? [])));
+    return $ids ? max($ids) : -1;
+}
+
+/**
+ * A new build folder, quickly: without listing the whole builds folder (thousands of
+ * folders over a slow line to FileBrowser). The next id after everything on the site,
+ * the trash, the archive's list and the last id given out; then the archive API
+ * (games.mare.by) is asked whether that number is free, and if it's taken, the next.
+ * When the archive can't tell (it doesn't answer 404 for a number that can't exist),
+ * the whole builds folder is listed, as before: slower, but sure. Returns the build id.
+ */
+function fb_new_build_folder(array $items): int
+{
+    $file = dirname(community_db_path()) . '/build-ids.json';
+    $data = is_file($file) ? (json_decode((string)@file_get_contents($file), true) ?: []) : [];
+    $key = 'archiveCheck';
+    $ok = $data[$key] ?? null;
+    if ($ok === null || time() - (int)($data[$key . 'At'] ?? 0) > 3600) {
+        $ok = archive_build_exists(999999999) === false;
+        $data[$key] = $ok;
+        $data[$key . 'At'] = time();
+        @file_put_contents($file, json_encode($data), LOCK_EX);
+    }
+    $build = max(fb_next_build_id_why($items, !$ok)[0], archive_listed_max() + 1);
+    for ($try = 0; ; $try++) {
+        if ($try >= 50) throw new RuntimeException('Could not find a free build id after ' . $build . '.');
+        if ($ok && archive_build_exists($build) !== false) { $build++; continue; } // taken (or no clear answer: don't risk it)
+        try { fb_make_folder(fb_builds_path() . '/' . $build); }
+        catch (RuntimeException $e) { if (!str_contains($e->getMessage(), '409')) throw $e; $build++; continue; }
+        // never use a folder that already holds files (FileBrowser may "make" a folder that is there)
+        if (fb_files(fb_builds_path() . '/' . $build)) { $build++; continue; }
+        break;
+    }
+    fb_note_build_id($build);
+    return $build;
 }
 
 function fb_make_folder(string $path, ?string $source = null): void
@@ -463,3 +558,37 @@ function fb_chunk_size(): int
     if ($mem > 0) $limit = min($limit, intdiv($mem, 4));
     return max(1 << 20, $limit);
 }
+
+/** Write test (Archive → Check): $n files of $bytes uploaded at the same time; returns the seconds it took */
+function fb_upload_parallel_test(string $dir, int $n, int $bytes): float
+{
+    $mh = curl_multi_init();
+    $handles = [];
+    for ($i = 0; $i < $n; $i++) {
+        $data = random_bytes($bytes);
+        $url = rtrim(env('FILEBROWSER_URL'), '/') . '/api/resources?' . http_build_query(['source' => fb_source(), 'path' => $dir . '/par' . $i . '.bin'], '', '&', PHP_QUERY_RFC3986);
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_CUSTOMREQUEST => 'POST', CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_TIMEOUT => 300,
+            CURLOPT_POSTFIELDS => $data,
+            CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . env('FILEBROWSER_TOKEN'), 'Expect:', 'Content-Type: application/octet-stream',
+                'X-File-Chunk-Offset: 0', 'X-File-Total-Size: ' . $bytes, 'X-File-Upload-Session: pgpar' . bin2hex(random_bytes(8))],
+        ]);
+        curl_multi_add_handle($mh, $ch);
+        $handles[] = $ch;
+    }
+    $t = microtime(true);
+    do {
+        $status = curl_multi_exec($mh, $running);
+        if ($running) curl_multi_select($mh, 1.0);
+    } while ($running && $status === CURLM_OK);
+    $secs = microtime(true) - $t;
+    foreach ($handles as $ch) {
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_multi_remove_handle($mh, $ch);
+        if ($code !== 200) throw new RuntimeException('a piece got HTTP ' . $code);
+    }
+    curl_multi_close($mh);
+    return $secs;
+}
+

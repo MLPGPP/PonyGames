@@ -83,7 +83,10 @@ $cid = 'm' . $mod['id'];
 $item = community_items()[$cid];
 $summary = community_summary($cid);
 $posts = community_posts($cid, $me);
-$dl = (int)($summary['downloads'] ?? 0);
+// downloads: the archive's count (games.mare.by/m/count/all) when the mod has builds there, else the clicks counted here
+require_once __DIR__ . '/inc/archive_counts.php';
+$archiveDl = mod_archive_downloads($mod);
+$dl = $archiveDl ?? (int)($summary['downloads'] ?? 0);
 $pl = (int)($summary['plays'] ?? 0);
 
 render_page_start($title . ' (' . $baseName . ' mod)', 'games', $short !== '' ? $short : mb_substr($description, 0, 155), false, [
@@ -195,7 +198,7 @@ render_page_start($title . ' (' . $baseName . ' mod)', 'games', $short !== '' ? 
           </ul>
 <?php endif; ?>
           <p class="game__counters"<?= $dl + $pl ? '' : ' hidden' ?>>
-            <span title="Times a download link was clicked (once per visitor per day)"<?= $dl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg> <b data-click-count="download"><?= number_format($dl) ?></b> download<?= $dl === 1 ? '' : 's' ?></span>
+            <span title="<?= $archiveDl !== null ? 'Downloads of its builds from the archive' : 'Times a download link was clicked (once per visitor per day)' ?>"<?= $dl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg> <b data-click-count="download"><?= number_format($dl) ?></b> download<?= $dl === 1 ? '' : 's' ?></span>
             <span title="Times it was opened to play in the browser"<?= $pl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg> <b data-click-count="play"><?= number_format($pl) ?></b> play<?= $pl === 1 ? '' : 's' ?></span>
           </p>
           <div class="game__links">

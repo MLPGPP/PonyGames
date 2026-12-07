@@ -40,5 +40,12 @@ foreach (all_games() as $g) {
     $n = game_archive_downloads($g);
     if ($n !== null) { if ($n > 0) $downloads[(string)$g['id']] = $n; else unset($downloads[(string)$g['id']]); }
 }
+// mods ("m<id>") with builds in the archive's mods folder: their count from games.mare.by/m/count/all
+require_once __DIR__ . '/../inc/mods.php';
+foreach (all_mods() as $m) {
+    $n = mod_archive_downloads($m);
+    $k = 'm' . $m['id'];
+    if ($n !== null) { if ($n > 0) $downloads[$k] = $n; else unset($downloads[$k]); }
+}
 echo json_encode(['ratings' => (object)$ratings, 'likes' => (object)$likes, 'bookmarks' => (object)$bookmarks,
     'downloads' => (object)$downloads, 'plays' => (object)$plays], JSON_UNESCAPED_SLASHES);
