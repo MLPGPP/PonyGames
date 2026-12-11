@@ -1,0 +1,51 @@
+{
+  "bases": {},
+  "mods": [
+    {
+      "id": 1,
+      "title": "Mine Little Pony",
+      "base": "Minecraft",
+      "author": [
+        "Sollace",
+        "Verdana"
+      ],
+      "thumbnail": "",
+      "screenshots": [],
+      "videos": [],
+      "shortDescription": "The original pony mod: you and the mobs of Minecraft become ponies.",
+      "fullDescription": "Mine Little Pony turns your Minecraft character into a pony, and the villagers, zombies and skeletons too. Earth ponies, pegasi, unicorns and more: the kind of pony comes from your skin.\nIt only runs on your own computer (client-side), so it works on any server without plugins.\nFirst made in 2011 by Verdana, and kept up to date by Sollace and the Mine Little Pony team.",
+      "tags": [
+        {
+          "label": "Player model",
+          "type": "Other"
+        },
+        {
+          "label": "Client-side",
+          "type": "Other"
+        }
+      ],
+      "gameVersion": "1.21.7",
+      "requires": "Fabric + Fabric API",
+      "install": "1. Download the Fabric installer, Fabric API and Mine Little Pony (HD Skins is optional).\n2. Run the Fabric installer.\n3. Put the .jar files in the mods folder of your Minecraft directory.\n4. Pick the Fabric profile in the Minecraft launcher and start the game.",
+      "url": "https://minelittlepony-mod.com/",
+      "releaseDate": "2011",
+      "dateAdded": "2026-12-05",
+      "downloads": [
+        {
+          "label": "Modrinth",
+          "version": "4.14.1",
+          "url": "https://modrinth.com/mod/mine-little-pony",
+          "buttonText": "Download on Modrinth",
+          "type": "download"
+        },
+        {
+          "label": "Fabric API (required)",
+          "version": "",
+          "url": "https://modrinth.com/mod/P7dR8mSH",
+          "buttonText": "Get Fabric API",
+          "type": "download"
+        }
+      ]
+    }
+  ]
+}
