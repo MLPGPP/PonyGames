@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pony Games Maintenance</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body {
+            background-color: #18213c;
+            color: #e0e0e0;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+        }
+        .container {
+            max-width: 720px;
+        }
+        .logo-area {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .logo {
+            font-size: 2.8rem;
+            font-weight: 700;
+            color: #d75263;
+            text-decoration: none;
+            display: inline-block;
+        }
+        .logo:hover {
+            color: #c14958;
+        }
+        .info-card {
+            background-color: #18213c;
+            padding: 40px 30px;
+            border-radius: 12px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+            text-align: center;
+        }
+        .update-icon {
+            font-size: 4rem;
+            line-height: 1;
+            margin-bottom: 20px;
+            display: block;
+        }
+        .update-title {
+            font-size: 1.8rem;
+            font-weight: 700;
+            color: #d75263;
+            margin-bottom: 20px;
+        }
+        .update-text {
+            font-size: 1.1rem;
+            line-height: 1.7;
+            color: #c0c0c0;
+            margin: 0 auto 10px auto;
+            max-width: 520px;
+        }
+        .update-note {
+            background: #0a1024;
+            padding: 15px 20px;
+            border-radius: 8px;
+            border: 1px solid #444;
+            margin: 25px auto 0 auto;
+            max-width: 520px;
+            color: #90caf9;
+            font-size: 1rem;
+        }
+        .footer-link {
+            margin-top: 25px;
+            text-align: center;
+            color: #888;
+            font-size: 0.9rem;
+        }
+        .footer-link a {
+            color: #90caf9;
+            text-decoration: none;
+        }
+        .footer-link a:hover {
+            text-decoration: underline;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.6; transform: scale(0.95); }
+        }
+        .update-icon {
+            animation: pulse 2.5s ease-in-out infinite;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="logo-area">
+            <a href="/" class="logo">Pony Games</a>
+        </div>
+
+        <div class="info-card">
+            <span class="update-icon">🛠️</span>
+            <div class="update-title">Site Under Update</div>
+
+            <p class="update-text">
+                We are currently performing scheduled maintenance and rolling out update.
+                Please check back in a little while - everything will be back online soon.
+            </p>
+
+            <div class="update-note">
+                We apologize for any inconvenience. Thank you for your patience! 💙
+            </div>
+        </div>
+
+        <div class="footer-link">
+            <div>Developed with <strong>mare</strong>love. <a href="https://pony.games" target="_blank">pony.games</a></div>
+        </div>
+    </div>
+</body>
+</html>
