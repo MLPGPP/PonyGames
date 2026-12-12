@@ -108,7 +108,7 @@ render_page_start('Games', 'games', 'Browse pony games: fan games, jam entries, 
             <option value="playtime-desc">Playtime (long → short)</option>
             <option value="rated">Best rated</option>
             <option value="reviewed">Most reviewed</option>
-            <option value="downloaded">Most downloaded</option>
+            <option value="downloaded" selected>Most downloaded</option>
             <option value="played">Most played</option>
             <option value="random">Random</option>
           </select>
