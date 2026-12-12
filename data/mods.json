@@ -16,11 +16,11 @@
       "fullDescription": "Mine Little Pony turns your Minecraft character into a pony, and the villagers, zombies and skeletons too. Earth ponies, pegasi, unicorns and more: the kind of pony comes from your skin.\nIt only runs on your own computer (client-side), so it works on any server without plugins.\nFirst made in 2011 by Verdana, and kept up to date by Sollace and the Mine Little Pony team.",
       "tags": [
         {
-          "label": "Player model",
+          "label": "Client-side",
           "type": "Other"
         },
         {
-          "label": "Client-side",
+          "label": "Player model",
           "type": "Other"
         }
       ],
@@ -45,7 +45,11 @@
           "buttonText": "Get Fabric API",
           "type": "download"
         }
-      ]
+      ],
+      "status": "",
+      "distributing": "",
+      "characters": [],
+      "hidden": true
     }
   ]
 }
