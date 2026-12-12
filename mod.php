@@ -19,6 +19,8 @@ $canAct = $me && user_verified($me); // logged in with a confirmed email (when t
 
 $id = (string)($_GET['id'] ?? '');
 if ($id === '' && isset($_GET['slug']) && preg_match('/^(\d+)/', (string)$_GET['slug'], $mm)) $id = $mm[1];
+// /mod/<id>-<title> when the server's rewrite rule didn't pass it on (see deploy/nginx-ponygames.conf)
+if ($id === '' && preg_match('#^/mod/(\d+)#', (string)parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH), $mm)) $id = $mm[1];
 $mod = $id !== '' ? find_public_mod($id) : null; // hidden mods: 404
 
 if ($mod) {

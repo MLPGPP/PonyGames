@@ -13,6 +13,8 @@ require __DIR__ . '/inc/layout.php';
 
 $bases = mod_bases();
 $slug = (string)($_GET['base'] ?? '');
+// /mods/<game> when the server's rewrite rule didn't pass it on (see deploy/nginx-ponygames.conf)
+if ($slug === '' && preg_match('#^/mods/([a-z0-9-]+)/?$#', (string)parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH), $um)) $slug = $um[1];
 $base = $slug !== '' ? ($bases[$slug] ?? null) : null;
 if ($slug !== '' && !$base) http_response_code(404);
 
