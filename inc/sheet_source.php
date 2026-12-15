@@ -31,7 +31,7 @@ const SRC = [
     'build' => 'archive build id',
     'age' => 'age restriction',
     'desc' => 'short description or pitch',
-    'tags' => 'genre or tags',
+    'tags' => 'common tags',
     'author' => 'creator(s) \\ publisher',
     'release' => 'release date',
     'type' => 'type',
@@ -46,7 +46,17 @@ const SRC = [
 const SRC_BUILD_KEYS = ['version', 'platform', 'telegram', 'mare', 'build', 'type', 'scrogne', 'autumn'];
 /** Row types in "source" whose builds are downloads on the site, and the ones that never are. */
 const SRC_DOWNLOAD_TYPES = ['game', 'game source'];
-const SRC_BROKEN_TYPES = ['build broken', 'cannot archive', 'lost'];
+const SRC_BROKEN_TYPES = ['build broken', 'cannot archive', 'lost', 'deleted from site'];
+/** The type the script gives all rows of a game deleted on the site (the rows stay, so the ids don't move) */
+const SRC_DELETED_TYPE = 'deleted from site';
+
+/** Are these the rows of a game deleted on the site? (every row has type "Deleted from site") */
+function src_deleted_game(array $rows): bool
+{
+    if (!$rows) return false;
+    foreach ($rows as $r) if (mb_strtolower(src_val($r, 'type')) !== SRC_DELETED_TYPE) return false;
+    return true;
+}
 /** The type a build's row gets in the sheet when it's removed in the admin */
 const SRC_REMOVED_TYPE = 'Build Broken';
 /** Sheet status -> site status, and the site status -> what a new sheet cell gets. */
@@ -60,7 +70,7 @@ const SRC_PLATFORMS = [
     'windows' => 'Windows', 'windows_x32' => 'Windows', 'linux' => 'Linux', 'osx' => 'OSX', 'android' => 'Android',
     'web' => 'Web', 'flash' => 'Flash', 'source code' => 'Source code', 'vr' => 'VR', 'ios' => 'iOS',
 ];
-/** Words in "genre or tags" that aren't tags on the site. */
+/** Words in "common tags" that aren't tags on the site. */
 const SRC_SKIP_TAGS = ['?', '~', 'oc only'];
 
 /** "?", "~" and empty mean "not known" in the sheet. */
@@ -296,6 +306,49 @@ function src_apply(array $g, array $rows, array $e, array $edited, array $vocab)
     return [$g, $changed];
 }
 
+/**
+ * The automatic sheet -> site sync for a game the site has: only its builds.
+ * Builds in "source" that the site doesn't have as a download yet are added
+ * (not ones in the site's trash); builds whose row became "Build Broken",
+ * "Cannot archive" or "Lost" (and that no other row still has as a download)
+ * go off the site. Nothing else of the game changes: name, status, tags,
+ * description and the rest are checked and chosen in Admin → Compare with the
+ * sheet. Returns [game, changed fields].
+ */
+function src_sync_builds(array $g, array $rows): array
+{
+    $before = $g;
+    $fromSheet = src_downloads($rows, []);
+    $sheetUrls = array_map(fn($d) => (string)$d['url'], $fromSheet);
+    $have = array_map(fn($d) => (string)($d['url'] ?? ''), (array)($g['downloads'] ?? []));
+    $trash = array_map(fn($r) => (string)($r['build'] ?? ''), (array)($g['removedBuilds'] ?? []));
+    $idOf = fn(string $u) => preg_match('#(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', $u, $m) ? $m[1] : '';
+    // the builds the sheet marks as gone
+    $broken = [];
+    foreach ($rows as $r) {
+        $b = src_val($r, 'build');
+        if (preg_match('/^\d+$/', $b) && in_array(mb_strtolower(src_val($r, 'type')), SRC_BROKEN_TYPES, true)) $broken[$b] = true;
+    }
+    $downloads = [];
+    foreach ((array)($g['downloads'] ?? []) as $d) {
+        $u = (string)($d['url'] ?? '');
+        $id = $idOf($u);
+        if ($id !== '' && isset($broken[$id]) && !in_array($u, $sheetUrls, true)) continue; // gone in the sheet
+        $downloads[] = $d;
+    }
+    $plats = array_values((array)($g['platforms'] ?? []));
+    foreach ($fromSheet as $d) {
+        if (in_array((string)$d['url'], $have, true) || in_array($idOf((string)$d['url']), $trash, true)) continue;
+        $downloads[] = $d;
+        if ($d['label'] !== 'Download' && !in_array($d['label'], $plats, true)) $plats[] = $d['label'];
+    }
+    $g['downloads'] = $downloads ?: null;
+    $g['platforms'] = $plats;
+    $changed = [];
+    foreach (['downloads', 'platforms'] as $k) if (($before[$k] ?? null) !== ($g[$k] ?? null)) $changed[] = $k;
+    return [$g, $changed];
+}
+
 /** An empty game */
 function src_template(): array
 {
@@ -368,7 +421,7 @@ function src_add_missing(array $games, array $all): array
             }
             continue;
         }
-        if (!$rows || src_val($rows[0], 'title') === '') continue;
+        if (!$rows || src_val($rows[0], 'title') === '' || src_deleted_game($rows)) continue;
         try {
             $g = src_new_game((int)$id, $rows, $vocab);
         } catch (Throwable $e) {
@@ -573,8 +626,11 @@ function src_build_changes(array $old, array $new): array
  * old value or is empty), {mode: "status", old, new, value} (same, by status
  * group), or {mode: "list", add: [...], remove: [...]} (a comma list).
  */
-function source_changes(array $before, array $after): array
+function source_changes(array $before, array $after, bool $full = true): array
 {
+    // $full = false (the automatic sync on every save): only new games and the builds (a new
+    // build, one moved to the trash or back, one deleted for good, one taken off): the game's
+    // info stays as the sheet has it (that's checked and chosen in Admin → Compare with the sheet)
     $old = [];
     foreach ($before as $g) if (isset($g['id'])) $old[(string)$g['id']] = $g;
     $changes = $adds = [];
@@ -597,6 +653,7 @@ function source_changes(array $before, array $after): array
             if ($add || $rem) $set[$col] = ['mode' => 'list', 'add' => $add, 'remove' => $rem];
         };
         $unk = fn($v) => strcasecmp((string)$v, 'Unknown') === 0 ? '?' : (string)$v;
+        if ($full) {
         $text(SRC['title'], (string)$o['title'], (string)$g['title']);
         // the site's status, engine, release date and playtime come from all builds together
         // (src_aggregate()): a change made on the site only fills builds that have none
@@ -606,24 +663,29 @@ function source_changes(array $before, array $after): array
         if (($o['status'] ?? '') !== ($g['status'] ?? '')) $fill(SRC['status'], (string)($o['status'] ?? ''), SRC_STATUS_NEW[$g['status']] ?? '');
         $lastEngine = fn($x) => $unk(trim((string)(array_slice(array_map('trim', explode(',', (string)($x['engine'] ?? ''))), -1)[0] ?? '')));
         $fill(SRC['engine'], $lastEngine($o), $lastEngine($g));
-        $text(SRC['url'], (string)($o['url'] ?? ''), (string)($g['url'] ?? ''));
+        // "source link" is per build too (an older version can have another link): the site doesn't change it there
         // a new line is two spaces in the sheet
         $sheetText = fn($d) => str_replace("\n", '  ', str_replace("\r", '', (string)$d));
-        $text(SRC['desc'], $sheetText($o['fullDescription'] ?? ''), $sheetText($g['fullDescription'] ?? ''));
+        // the description is per build too: the site's only goes into rows that have none
+        $fill(SRC['desc'], $sheetText($o['fullDescription'] ?? ''), $sheetText($g['fullDescription'] ?? ''));
         $fill(SRC['release'], (string)($o['releaseDate'] ?? ''), (string)($g['releaseDate'] ?? ''));
         $fill(SRC['playtime'], $unk($o['playtime'] ?? ''), $unk($g['playtime'] ?? ''));
         if (src_has_nsfw($o) !== src_has_nsfw($g)) {
             $set[SRC['age']] = ['mode' => 'replace', 'old' => src_has_nsfw($o) ? 'NSFW' : 'SFW', 'new' => src_has_nsfw($g) ? 'NSFW' : 'SFW'];
         }
         $list(SRC['tags'], src_sheet_tags($o), src_sheet_tags($g));
-        $list(SRC['author'], src_sheet_list((array)($o['author'] ?? [])), src_sheet_list((array)($g['author'] ?? [])));
+        // "made by" is per build in the sheet (someone may have joined later): the site doesn't change it there
+
         $list(SRC['characters'], src_sheet_chars($o), src_sheet_chars($g));
         if (($f = src_game_folder($g)) !== '' && $f !== src_game_folder($o)) {
             $set[SRC['shots']] = ['mode' => 'replace', 'old' => src_game_folder($o), 'new' => $f];
         }
+        }
         $oldB = src_builds($o);
         $newB = src_builds($g);
         $b = src_build_changes($oldB, $newB);
+        // automatic: only builds that are new (or got another build id), not changed details of existing ones
+        if (!$full) $b = array_values(array_filter($b, fn($x) => !isset($oldB[(string)$x['build']])));
         $moved = array_map('strval', array_filter(array_column($b, 'old_build')));
         // builds removed in the admin (to the trash): their row's type is "Build Broken";
         // put back: "Game" again; forgotten (deleted for good, never downloaded): their row goes
@@ -640,5 +702,10 @@ function source_changes(array $before, array $after): array
         if ($b) $set['_builds'] = ['mode' => 'builds', 'builds' => $b];
         if ($set) $changes[] = ['id' => $id, 'title' => (string)$o['title'], 'set' => $set];
     }
-    return ['changes' => $changes, 'adds' => $adds];
+    // games deleted on the site: their rows stay in the sheet (the ids would move), marked "Deleted from site"
+    $now = [];
+    foreach ($after as $g) if (isset($g['id'])) $now[(string)$g['id']] = true;
+    $deletes = [];
+    foreach ($old as $id => $o) if (!isset($now[$id])) $deletes[] = ['id' => (string)$id, 'title' => (string)$o['title']];
+    return ['changes' => $changes, 'adds' => $adds, 'deletes' => $deletes];
 }

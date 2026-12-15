@@ -65,7 +65,13 @@ function sheet_post(array $payload, int $timeout = 60): array
     curl_close($ch);
     if ($out === false) throw new RuntimeException('could not reach Google: ' . $err);
     $res = json_decode((string)$out, true);
-    if (!is_array($res)) throw new RuntimeException('unexpected answer from the script (HTTP ' . $code . '). Is it deployed as a web app with access for "Anyone"?');
+    if (!is_array($res)) {
+        // Google's error page of a script that stopped with an error: say what it says
+        $text = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags((string)$out), ENT_QUOTES | ENT_HTML5, 'UTF-8')));
+        $why = preg_match('/((?:\w+Error|Exception)[^.]{0,250}(?:\(line \d+[^)]*\))?)/u', $text, $m) ? $m[1] : '';
+        throw new RuntimeException('unexpected answer from the script (HTTP ' . $code . ')'
+            . ($why !== '' ? ': the script stopped with “' . $why . '”' : '. Is it deployed as a web app with access for "Anyone"?' . ($text !== '' ? ' It said: ' . mb_substr($text, 0, 200) : '')));
+    }
     if (empty($res['ok'])) throw new RuntimeException('the script said: ' . ($res['error'] ?? 'unknown error'));
     if (isset($res['nextId']) && is_numeric($res['nextId'])) sheet_status_set(['next_id' => (int)$res['nextId']]);
     return $res;
@@ -158,9 +164,10 @@ function sheet_status_set(array $values): void
  * asked from the sheet once per request so a new game gets the same id there
  * and here; when the sheet can't be reached, the last known one.
  */
-function sheet_next_id(): int
+function sheet_next_id(bool $mustAsk = false): int
 {
     static $asked = null;
+    static $error = '';
     if (!sheet_sync_enabled()) return 0;
     if ($asked === null) {
         try {
@@ -168,9 +175,15 @@ function sheet_next_id(): int
         } catch (Throwable $e) {
             error_log('sheet next id: ' . $e->getMessage());
             $asked = 0;
+            $error = $e->getMessage();
         }
     }
-    return max($asked, (int)((sheet_sync_status() ?? [])['next_id'] ?? 0));
+    // $mustAsk (a new game): only the sheet's own answer, else no id at all (a guess could clash)
+    if ($mustAsk && $asked <= 0) throw new RuntimeException('the Google Sheet can\'t be reached to get the new game\'s id' . ($error !== '' ? ' (' . $error . ')' : '') . '. Try again in a moment, so the ids stay the same on the site and in the sheet');
+    // new games still waiting for the sheet (it couldn't be reached) have their ids already
+    $waiting = 0;
+    foreach ((array)(sheet_queue_load()['adds'] ?? []) as $a) $waiting = max($waiting, (int)($a['id'] ?? 0) + 1);
+    return max($asked, $waiting, $mustAsk ? 0 : (int)((sheet_sync_status() ?? [])['next_id'] ?? 0));
 }
 
 /**
@@ -194,36 +207,101 @@ function sheet_import_missing(): array
     return ['added' => count($added), 'linked' => $linked, 'problems' => $problems];
 }
 
-/** Sends the changes queued by sheet_sync_later() to the "source" tab. */
+/**
+ * Sends the changes queued by sheet_sync_later() to the "source" tab, after
+ * the ones still waiting from before (sheet-push-queue.json). When the sheet
+ * can't be reached (or answers with an error page), all of them wait in that
+ * file and go again later: sheet_retry_queue(), on admin pages and when the
+ * sheet sends an edit. (Problems with single games, like a name that doesn't
+ * match, are not tried again: they're shown under the push status.)
+ */
 function sheet_push_now(): void
 {
-    $todo = sheet_push_queue();
-    if (!$todo['changes'] && !$todo['adds']) return;
-    $push = ['ok' => false, 'at' => time(), 'n' => count($todo['changes']) + count($todo['adds']), 'error' => ''];
+    $new = sheet_push_queue(null, true);
+    $waiting = sheet_queue_load();
+    $todo = [
+        'changes' => array_merge((array)($waiting['changes'] ?? []), $new['changes']),
+        'adds' => array_merge((array)($waiting['adds'] ?? []), $new['adds']),
+        'deletes' => array_merge((array)($waiting['deletes'] ?? []), $new['deletes']),
+    ];
+    if (!$todo['changes'] && !$todo['adds'] && !$todo['deletes']) return;
+    $push = ['ok' => false, 'at' => time(), 'n' => count($todo['changes']) + count($todo['adds']) + count($todo['deletes']), 'error' => ''];
     try {
         $res = sheet_post(['action' => 'changes'] + $todo, 90);
+        if (empty($res['ok'])) throw new RuntimeException('the sheet said: ' . ($res['error'] ?? 'no answer'));
         $problems = [];
         foreach ((array)($res['results'] ?? []) as $r) {
             if (!empty($r['error'])) $problems[] = '#' . ($r['id'] ?? '?') . ': ' . $r['error'];
         }
         $push['ok'] = !$problems;
         $push['error'] = implode('; ', array_slice($problems, 0, 5));
+        @unlink(sheet_queue_file()); // sent
     } catch (Throwable $e) {
+        // not sent: keep them all for later
         $push['error'] = $e->getMessage();
+        sheet_queue_save($todo + [
+            'since' => (int)($waiting['since'] ?? time()),
+            'tries' => (int)($waiting['tries'] ?? 0) + 1,
+            'last_try' => time(),
+            'last_error' => mb_substr($e->getMessage(), 0, 300),
+        ]);
     }
     if (!$push['ok']) error_log('sheet source push: ' . $push['error']);
     sheet_status_set(['push' => $push]);
 }
 
-/** The queued changes; with $add, adds to them. */
-function sheet_push_queue(?array $add = null): array
+/** The queued changes of this request; with $add, adds to them; $take: also empties it. */
+function sheet_push_queue(?array $add = null, bool $take = false): array
 {
-    static $q = ['changes' => [], 'adds' => []];
+    static $q = ['changes' => [], 'adds' => [], 'deletes' => []];
     if ($add) {
-        $q['changes'] = array_merge($q['changes'], $add['changes']);
-        $q['adds'] = array_merge($q['adds'], $add['adds']);
+        foreach (['changes', 'adds', 'deletes'] as $k) $q[$k] = array_merge($q[$k], (array)($add[$k] ?? []));
     }
-    return $q;
+    $out = $q;
+    if ($take) $q = ['changes' => [], 'adds' => [], 'deletes' => []];
+    return $out;
+}
+
+/* Changes waiting for the sheet (it couldn't be reached) */
+
+function sheet_queue_file(): string
+{
+    return dirname(community_db_path()) . '/sheet-push-queue.json';
+}
+
+/** ['changes', 'adds', 'since', 'tries', 'last_try', 'last_error'], or [] when nothing waits */
+function sheet_queue_load(): array
+{
+    $f = sheet_queue_file();
+    $q = is_file($f) ? json_decode((string)@file_get_contents($f), true) : null;
+    return is_array($q) && (($q['changes'] ?? []) || ($q['adds'] ?? []) || ($q['deletes'] ?? [])) ? $q : [];
+}
+
+function sheet_queue_save(array $q): void
+{
+    @file_put_contents(sheet_queue_file(), json_encode($q, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX);
+}
+
+/** How many games' changes wait (0: none) */
+function sheet_queue_count(): int
+{
+    $q = sheet_queue_load();
+    return count((array)($q['changes'] ?? [])) + count((array)($q['adds'] ?? [])) + count((array)($q['deletes'] ?? []));
+}
+
+/**
+ * Tries the waiting changes again (after the page went to the browser): at most
+ * every 5 minutes, or now with $force. Called on admin pages and when the sheet
+ * sends an edit (then it's reachable).
+ */
+function sheet_retry_queue(bool $force = false): void
+{
+    if (!sheet_sync_enabled()) return;
+    $q = sheet_queue_load();
+    if (!$q) return;
+    if (!$force && time() - (int)($q['last_try'] ?? 0) < 300) return;
+    if ($force) { sheet_push_now(); return; }
+    after_response(fn() => sheet_push_now(), 120);
 }
 
 /** Sends the current games.json to the sheet. Returns the new status. */
@@ -261,7 +339,7 @@ function sheet_sync_later(array $before = [], array $after = [], bool $push = tr
 {
     static $queued = false;
     if (!sheet_sync_enabled()) return;
-    if ($push) sheet_push_queue(source_changes($before, $after));
+    if ($push) sheet_push_queue(source_changes($before, $after, false)); // only new games and builds (see source_changes())
     if ($queued) return;
     $queued = true;
     after_response(function () {

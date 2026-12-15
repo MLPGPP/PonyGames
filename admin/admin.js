@@ -67,6 +67,8 @@ document.addEventListener("change", (e) => {
   const all = e.target.closest ? e.target.closest("[data-check-all]") : null;
   if (!all) return;
   document.querySelectorAll('input[name="ids[]"][form="bulk"]').forEach((box) => { box.checked = all.checked; });
+  // (Google Sheet page: the boxes are inside its own form)
+  if (all.form) all.form.querySelectorAll('input[name="ids[]"]').forEach((box) => { box.checked = all.checked; });
 });
 
 // a slow form (like getting the games from the sheet): say it's busy

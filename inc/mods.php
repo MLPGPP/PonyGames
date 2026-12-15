@@ -308,7 +308,7 @@ function next_mod_id(array $mods): int
 {
     $max = 0;
     foreach ($mods as $m) $max = max($max, (int)($m['id'] ?? 0));
-    return $max + 1;
+    return max($max + 1, highest_id_ever('mods') + 1); // never an id a mod had before (deleted since)
 }
 
 /** A mod from the admin form */
@@ -372,7 +372,9 @@ function mod_from_post(array $p, array $old): array
     }
     $m['downloads'] = $downloads;
     $m['videos'] = lines((string)($p['videos'] ?? ''));
-    if (!empty($p['hidden'])) $m['hidden'] = true; else unset($m['hidden']);
+    // visibility like the games: on the site, hidden to check, or archive only (inc/bootstrap.php)
+    $vis = (string)($p['visibility'] ?? (!empty($p['hidden']) ? 'review' : 'site'));
+    $m = set_game_visibility($m, isset(GAME_VISIBILITY[$vis]) ? $vis : 'site');
     return $m;
 }
 

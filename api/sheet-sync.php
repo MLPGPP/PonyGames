@@ -4,10 +4,12 @@
  * games.json right after each edit. The sheet script (tools/google-sheet-sync.gs)
  * sends, per game that has an edited row, all rows of that game:
  *
- *   POST {secret, who, nextId, edited: ["status", ...],
+ *   POST {identity, who, nextId, edited: ["status", ...],
  *         games: [{id: "12", rows: [{row: 40, edited: true, oldName: "...", values: {"name's": "...", ...}}, ...]}]}
  *
- * Only the edited columns change on the site (inc/sheet_source.php has how
+ * Automatic: a new game (a new name) is added hidden, and for the others only their builds
+ * change (src_sync_builds()); the other info is checked in Admin → Compare with the sheet.
+ * (inc/sheet_source.php has how
  * each column maps to the site). An edit in a build column (version, platform,
  * archive build id…) rebuilds the game's archive downloads from its rows.
  * A row with a name whose id isn't on the site yet becomes a new game with
@@ -19,7 +21,10 @@
  * names), the name in the sheet has to match the game's title on the site.
  *
  * Answer: {ok, results: [{id, rows, new | changed | skipped | error}]}
- * Uses the same secret as the sync to the sheet (SHEET_WEBHOOK_SECRET).
+ * Who sends it: "identity" is a Google identity token (ScriptApp.getIdentityToken()),
+ * checked with Google; its email has to be in SHEET_EDITORS in .env (the
+ * account that installed the sheet's edit trigger). No password: anyone who
+ * copies the sheet gets the script's code, but not that account's token.
  */
 
 declare(strict_types=1);
@@ -35,14 +40,44 @@ function reply(array $data, int $code = 200): never
     exit;
 }
 
+/**
+ * The email of a Google identity token when it's one of SHEET_EDITORS, else ['error' => why].
+ * Google checks the signature and expiry (tokeninfo); a good answer is kept until the token expires.
+ */
+function sheet_identity_email(string $token): string|array
+{
+    $allowed = array_filter(array_map(fn($e) => strtolower(trim($e)), explode(',', env('SHEET_EDITORS'))));
+    if (!$allowed) return ['error' => 'SHEET_EDITORS is not set in the site\'s .env'];
+    if ($token === '' || strlen($token) > 4096) return ['error' => 'no identity token: update the sheet script (tools/google-sheet-sync.gs)'];
+    $file = dirname(community_db_path()) . '/sheet-identities.json';
+    $kept = is_file($file) ? (json_decode((string)@file_get_contents($file), true) ?: []) : [];
+    $key = hash('sha256', $token);
+    $claims = (isset($kept[$key]) && $kept[$key]['exp'] > time()) ? $kept[$key] : null;
+    if (!$claims) {
+        $ch = curl_init('https://oauth2.googleapis.com/tokeninfo?' . http_build_query(['id_token' => $token]));
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 5, CURLOPT_TIMEOUT => 10]);
+        $res = json_decode((string)curl_exec($ch), true);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        if ($code !== 200 || !is_array($res)) return ['error' => 'Google did not accept the identity token (HTTP ' . $code . ')'];
+        if (!in_array($res['iss'] ?? '', ['accounts.google.com', 'https://accounts.google.com'], true) || (int)($res['exp'] ?? 0) <= time()
+            || !in_array((string)($res['email_verified'] ?? ''), ['true', '1'], true)) return ['error' => 'the identity token is not valid'];
+        $claims = ['email' => strtolower((string)($res['email'] ?? '')), 'exp' => (int)$res['exp']];
+        $kept = array_filter($kept, fn($c) => ($c['exp'] ?? 0) > time());
+        $kept[$key] = $claims;
+        @file_put_contents($file, json_encode($kept), LOCK_EX);
+    }
+    if (!in_array($claims['email'], $allowed, true)) return ['error' => 'the sheet script runs as ' . $claims['email'] . ', which is not in SHEET_EDITORS'];
+    return $claims['email'];
+}
+
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') reply(['ok' => false, 'error' => 'POST only'], 405);
-$secret = env('SHEET_WEBHOOK_SECRET');
 $body = json_decode((string)file_get_contents('php://input'), true);
 if (!is_array($body)) reply(['ok' => false, 'error' => 'not JSON'], 400);
-if ($secret === '' || !is_string($body['secret'] ?? null) || !hash_equals($secret, $body['secret'])) {
-    reply(['ok' => false, 'error' => 'wrong secret'], 403);
-}
+$sender = sheet_identity_email((string)($body['identity'] ?? ''));
+if (!is_string($sender)) reply(['ok' => false, 'error' => $sender['error']], 403);
 if (isset($body['nextId']) && is_numeric($body['nextId'])) sheet_status_set(['next_id' => (int)$body['nextId']]);
+sheet_retry_queue(); // the sheet is reachable now: send what was waiting (after this answer)
 
 $who = 'Google Sheet' . (is_string($body['who'] ?? null) && $body['who'] !== '' ? ' (' . mb_substr($body['who'], 0, 80) . ')' : '');
 // an edit in the tab "mods": the pony mods (inc/mods_sheet.php)
@@ -97,7 +132,7 @@ foreach (array_slice((array)($body['games'] ?? []), 0, 200) as $game) {
         $names = array_map(fn($r) => $low(src_val($r, 'title')), $rows);
         if (!isset($index[$id])) {
             // not on the site yet: a new game (every name in the sheet is a game on the site)
-            if (src_val($e, 'title') === '') { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; }
+            if (src_val($e, 'title') === '' || src_deleted_game($rows)) { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; } // (deleted on the site: stays deleted)
             $g = src_new_game((int)$id, $rows, $vocab);
             $games[] = $g;
             $index[$id] = count($games) - 1;
@@ -112,7 +147,9 @@ foreach (array_slice((array)($body['games'] ?? []), 0, 200) as $game) {
             throw new RuntimeException('id ' . $id . ' is "' . $site['title'] . '" on the site, but "' . src_val($e, 'title')
                 . '" here. Did the ids move (a name added or changed in a row above)? Nothing was saved.');
         }
-        [$g, $changed] = src_apply($site, $rows, $e, $edited, $vocab);
+        // only the builds (new ones, broken ones): the rest of the game's info is not synced by itself
+        // any more (Admin → Games → Compare with the sheet: check and choose per row)
+        [$g, $changed] = src_sync_builds($site, $rows);
         if ($changed) {
             $games[$index[$id]] = $g;
             $what[] = '#' . $g['id'] . ' ' . $g['title'] . ' (' . implode(', ', $changed) . ')';

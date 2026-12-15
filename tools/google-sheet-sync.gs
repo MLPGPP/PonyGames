@@ -6,7 +6,7 @@
  *
  * Sheet -> site (onSheetEdit): after an edit in "source", all rows of that
  * game go to the site, which takes over the edited columns: name, status,
- * engine, source link, age restriction, description, genre or tags,
+ * engine, source link, age restriction, description, common tags,
  * creator(s), release date, characters, playtime, added, and the builds
  * (version, platform, archive build id, type, mirrors) as its downloads.
  * A new name becomes a new game on the site, with the id the sheet gives it
@@ -19,7 +19,7 @@
  * When the site can't take an edit, the cell gets a note starting with
  * "Pony Games:" that says why.
  *
- * Game info (SHARED_COLUMNS: age restriction, screenshots, genre or tags,
+ * Game info (SHARED_COLUMNS: age restriction, screenshots, common tags,
  * characters, jam) edited in one row is copied to all rows of that game.
  * Everything else is per build. On every sync, an empty ("?" or blank) cell
  * in FILL_COLUMNS gets the value of the game's newest build that has one.
@@ -44,20 +44,41 @@
  * the site at once. One row per download; column A is the mod's id. A new row
  * with a name and no id becomes a new mod (its id is written in column A).
  *
- * The menu "Pony Games" (appears after reloading the sheet) has "List games
- * with different descriptions": it writes the tab "different descriptions"
- * from the current "source" (and only reads "source").
+ * Games whose builds have different descriptions: Admin → Games → "Compare
+ * with the sheet" → "Different descriptions" on the site (the old tab
+ * "different descriptions" in the sheet isn't used anymore, it can go).
  *
  * Careful: the ids come from the order of the names in "source". A new name
  * in a row ABOVE other games moves their ids; the site then refuses edits for
  * those games (the name won't match). Add new games at the bottom. (Pasting
  * several names at once doesn't rename the other rows of those games.)
  *
+ * No passwords in this code: anyone who can copy the sheet gets a copy of
+ * this script. The site checks who sends an edit with a Google identity
+ * token instead (signed by Google, only for the account that installed the
+ * edit trigger), and the password for site -> sheet is in the script's
+ * properties, not in the code.
+ *
  * Setup (once):
  *   1. In the sheet: Extensions -> Apps Script. Paste this whole file
  *      (replacing what's there) and save.
- *   2. Put a long random password in SECRET below. Put the same one in the
- *      site's .env as SHEET_WEBHOOK_SECRET.
+ *   2. Project Settings (gear, left) -> tick "Show appsscript.json manifest
+ *      file in editor". Open appsscript.json and add this (keep what's there,
+ *      like "timeZone" and "webapp"):
+ *        "oauthScopes": [
+ *          "https://www.googleapis.com/auth/spreadsheets",
+ *          "https://www.googleapis.com/auth/script.external_request",
+ *          "https://www.googleapis.com/auth/script.scriptapp",
+ *          "https://www.googleapis.com/auth/script.container.ui",
+ *          "https://www.googleapis.com/auth/userinfo.email",
+ *          "openid"
+ *        ],
+ *   2b. Project Settings -> Script properties -> Add: SECRET = a long random
+ *      password; put the same one in the site's .env as SHEET_WEBHOOK_SECRET.
+ *      (Only for a test site behind a password, like dev.kaasy.nl: also
+ *      SITE_LOGIN = user:password.)
+ *      In the site's .env put the Google account that runs step 5 as
+ *      SHEET_EDITORS=you@gmail.com (several: comma between).
  *   3. Deploy -> New deployment -> type "Web app".
  *      Execute as: Me. Who has access: Anyone. Click Deploy and allow access.
  *   4. Copy the web app URL (ends in /exec) into the site's .env as
@@ -71,11 +92,19 @@
  * -> Version: New version -> Deploy. (The URL stays the same.)
  */
 
-const SECRET = 'PUT-THE-SAME-LONG-RANDOM-PASSWORD-AS-IN-THE-SITE-ENV-HERE';
+// the password for site -> sheet, and SITE_LOGIN: in Project Settings -> Script properties (not here: copies of the sheet copy this code)
+function setting_(name) {
+  return String(PropertiesService.getScriptProperties().getProperty(name) || '').trim();
+}
+/** Proof for the site of who sends an edit: a Google identity token (only the account's email, no access to anything) */
+function identity_() {
+  const token = ScriptApp.getIdentityToken();
+  if (!token) throw new Error('no identity token: add "openid" to oauthScopes in appsscript.json and run installEditTrigger again');
+  return token;
+}
 // the site, for sheet -> site (no slash at the end), e.g. 'https://pony.games'
 const SITE_URL = 'https://pony.games';
-// only for a test site behind a password (like dev.kaasy.nl): 'user:password', else ''
-const SITE_LOGIN = '';
+// a test site behind a password (like dev.kaasy.nl): Script properties -> SITE_LOGIN = user:password
 // the team's tab, and where its header and data start
 const SOURCE_TAB = 'source';
 const HEADER_ROW = 1;   // column names
@@ -83,7 +112,7 @@ const LABEL_ROW = 2;    // names under a header (telegram, mare.by, Scrogne…)
 const FIRST_ROW = 3;    // first game row
 // the columns the site uses: the header, or the label under it (lowercase)
 const SYNC_COLUMNS = ['id', "name's", 'version', 'platform', 'telegram', 'mare.by', 'status', 'engine', 'source link',
-  'archive build id', 'age restriction', 'short description or pitch', 'genre or tags', 'creator(s) \\ publisher',
+  'archive build id', 'age restriction', 'short description or pitch', 'common tags', 'creator(s) \\ publisher',
   'release date', 'type', 'characters', 'playtime', 'added to the sheet', 'scrogne', 'windows logic', 'screenshots id'];
 // sheet status -> status on the site (the same as in inc/sheet_source.php)
 const STATUS_GROUP = {
@@ -92,13 +121,15 @@ const STATUS_GROUP = {
 };
 // Game info: the same in all its rows. An edit in one row is copied to the other rows
 // with the same id (and a change on the site goes into all of them).
-const SHARED_COLUMNS = ['age restriction', 'screenshots', 'screenshots id', 'genre or tags', 'characters', 'developed for jam'];
+const SHARED_COLUMNS = ['age restriction', 'screenshots', 'screenshots id', 'common tags', 'characters', 'developed for jam'];
 // Per build, but an empty cell ("?" or blank) gets the value of the game's newest
 // build that has one, on every sync. (Version, platform, links, build id, status,
 // release date, type and added are never filled in from another build.)
 const FILL_COLUMNS = SHARED_COLUMNS.concat(['engine', 'playtime', 'creator(s) \\ publisher', 'short description or pitch']);
 const DATE_COLUMNS = ['release date', 'added to the sheet'];
 const NOTE_PREFIX = 'Pony Games: ';
+// the type a game's rows get when the game is deleted on the site (its rows stay, so the ids don't move)
+const DELETED_TYPE = 'Deleted from site';
 // the full copy of the site's list (rewritten every time; not "source"), and the pony mods
 const ALLOWED_TABS = ['site', 'mods'];
 // The pony mods (data/mods.json on the site), both ways: the site writes this tab,
@@ -133,12 +164,14 @@ function doPost(e) {
   } catch (err) {
     return reply_({ ok: false, error: 'not JSON' });
   }
-  if (!body || SECRET.indexOf('PUT-THE-SAME') === 0 || body.secret !== SECRET) {
+  const secret = setting_('SECRET');
+  if (!body || secret.length < 16 || body.secret !== secret) {
     return reply_({ ok: false, error: 'wrong secret' });
   }
   if (body.action === 'changes') return reply_(applyChanges_(body));
   if (body.action === 'nextId') return reply_({ ok: true, nextId: nextId_() });
   if (body.action === 'export') return reply_(exportGames_());
+  if (body.action === 'setCells') return reply_(setCells_(body));
   const tabName = String(body.tab || 'site');
   if (ALLOWED_TABS.indexOf(tabName) === -1) {
     return reply_({ ok: false, error: 'the tab "' + tabName + '" is not in ALLOWED_TABS' });
@@ -401,8 +434,14 @@ function columnNames_(sheet) {
   const under = LABEL_ROW ? sheet.getRange(LABEL_ROW, 1, 1, cols).getValues()[0] : [];
   const names = [];
   for (let c = 0; c < cols; c++) {
-    const label = String(under[c] === undefined || under[c] === null ? '' : under[c]).trim();
-    names.push((label !== '' ? label : String(top[c] || '')).trim().toLowerCase());
+    // lowercase, and a line break or double space inside a header counts as one space ("Genre or\nTags")
+    const label = String(under[c] === undefined || under[c] === null ? '' : under[c]).replace(/\s+/g, ' ').trim().toLowerCase();
+    const head = String(top[c] || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    // the name the sync knows (header or the label under it, like "common tags" with a note under it);
+    // otherwise the label, else the header
+    if (label !== '' && SYNC_COLUMNS.indexOf(label) !== -1) names.push(label);
+    else if (head !== '' && SYNC_COLUMNS.indexOf(head) !== -1) names.push(head);
+    else names.push(label !== '' ? label : head);
   }
   return names;
 }
@@ -449,105 +488,16 @@ function exportGames_() {
   const all = sheet.getRange(FIRST_ROW, 1, lastRow - FIRST_ROW + 1, names.length).getValues();
   const games = {};
   const order = [];
-  all.forEach(function (line) {
+  all.forEach(function (line, i) {
     const id = cellText_(line[idCol], tz).trim();
     if (id === '') return;
     const values = {};
     names.forEach(function (n, c) { if (n && SYNC_COLUMNS.indexOf(n) !== -1) values[n] = cellText_(line[c], tz); });
     if (!games[id]) { games[id] = { id: id, rows: [] }; order.push(id); }
-    games[id].rows.push({ values: values });
+    games[id].rows.push({ row: FIRST_ROW + i, values: values }); // row: the sheet's row number (shown when comparing)
   });
-  return { ok: true, games: order.map(function (id) { return games[id]; }), nextId: nextId_() };
-}
-
-/* ---------- tools in the sheet's menu ---------- */
-
-// the tab with games whose builds have different descriptions (rewritten each time; never "source")
-const DESCRIPTIONS_TAB = 'different descriptions';
-
-/** The "Pony Games" menu in the sheet (Google runs this when the sheet opens). */
-function onOpen() {
-  SpreadsheetApp.getUi().createMenu('Pony Games')
-    .addItem('List games with different descriptions', 'listDifferentDescriptions')
-    .addToUi();
-}
-
-/**
- * Writes the tab "different descriptions": every game in "source" whose builds
- * have more than one description (spaces and capitals don't count, "?" and empty
- * cells are skipped), one line per description with the rows that use it
- * (click a row number to go there). Reads "source" only.
- */
-function listDifferentDescriptions() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = sourceSheet_();
-  if (!sheet) { ss.toast('There is no tab "' + SOURCE_TAB + '".', 'Pony Games', 8); return; }
-  const tz = ss.getSpreadsheetTimeZone();
-  const names = columnNames_(sheet);
-  const idCol = names.indexOf('id'), nameCol = names.indexOf("name's"), descCol = names.indexOf('short description or pitch');
-  const verCol = names.indexOf('version'), addedCol = names.indexOf('added to the sheet');
-  if (idCol === -1 || nameCol === -1 || descCol === -1) { ss.toast('Could not find the id, name or description column.', 'Pony Games', 8); return; }
-  const lastRow = sheet.getLastRow();
-  if (lastRow < FIRST_ROW) return;
-  const values = sheet.getRange(FIRST_ROW, 1, lastRow - FIRST_ROW + 1, names.length).getValues();
-  const norm = function (t) { return String(t).replace(/\s+/g, ' ').trim().toLowerCase(); };
-  const games = {};
-  const order = [];
-  values.forEach(function (line, i) {
-    const id = cellText_(line[idCol], tz).trim();
-    if (id === '' || String(line[nameCol]).trim() === '') return;
-    if (!games[id]) { games[id] = { id: id, name: String(line[nameCol]).trim(), rows: 0, descs: {}, keys: [] }; order.push(id); }
-    const g = games[id];
-    g.rows++;
-    const text = String(line[descCol]);
-    if (blank_(text)) return;
-    const key = norm(text);
-    if (!g.descs[key]) { g.descs[key] = { text: text, rows: [], versions: [] }; g.keys.push(key); }
-    g.descs[key].rows.push(FIRST_ROW + i);
-    const v = verCol === -1 ? '' : cellText_(line[verCol], tz).trim();
-    if (v !== '' && !blank_(v) && g.descs[key].versions.indexOf(v) === -1) g.descs[key].versions.push(v);
-  });
-
-  let tab = ss.getSheetByName(DESCRIPTIONS_TAB);
-  if (!tab) tab = ss.insertSheet(DESCRIPTIONS_TAB);
-  tab.clear();
-  const gid = sheet.getSheetId();
-  const out = [['id', 'name', 'builds', '#', 'versions', 'rows in "' + SOURCE_TAB + '"', 'description']];
-  const bands = [];
-  const links = []; // per line: the first row in "source" (its row numbers link there)
-  let n = 0;
-  order.forEach(function (id) {
-    const g = games[id];
-    if (g.keys.length < 2) return;
-    n++;
-    g.keys.forEach(function (key, j) {
-      const d = g.descs[key];
-      out.push([j === 0 ? g.id : '', j === 0 ? g.name : '', j === 0 ? g.rows : '', (j + 1) + ' of ' + g.keys.length,
-        d.versions.join(', '), d.rows.join(', '), d.text.replace(/ {2,}/g, '\n')]);
-      links.push(d.rows[0]);
-      bands.push(n % 2);
-    });
-  });
-  tab.getRange(1, 1, out.length, out[0].length).setValues(out);
-  // the row numbers as a link to the first of them in "source" (a link, not a formula:
-  // formulas need ";" or "," depending on the sheet's language)
-  if (links.length) {
-    tab.getRange(2, 6, links.length, 1).setRichTextValues(links.map(function (first, i) {
-      return [SpreadsheetApp.newRichTextValue().setText(String(out[i + 1][5]))
-        .setLinkUrl('#gid=' + gid + '&range=A' + first).build()];
-    }));
-  }
-  tab.setFrozenRows(1);
-  tab.getRange(1, 1, 1, out[0].length).setFontWeight('bold').setBackground('#dddddd');
-  if (out.length > 1) {
-    const body = tab.getRange(2, 1, out.length - 1, out[0].length);
-    body.setVerticalAlignment('top').setWrap(true);
-    tab.getRange(2, 1, out.length - 1, out[0].length).setBackgrounds(bands.map(function (b) {
-      return out[0].map(function () { return b ? '#f3f6fb' : '#ffffff'; });
-    }));
-  }
-  [60, 240, 60, 60, 160, 160, 700].forEach(function (w, i) { tab.setColumnWidth(i + 1, w); });
-  ss.toast(n + ' games have builds with different descriptions (tab "' + DESCRIPTIONS_TAB + '").', 'Pony Games', 8);
+  // columns: every column name as the script reads it (so the site can say which one it can't find)
+  return { ok: true, games: order.map(function (id) { return games[id]; }), nextId: nextId_(), columns: names };
 }
 
 /* ---------- sheet -> site ---------- */
@@ -643,13 +593,13 @@ function onSheetEdit(e) {
   let who = '';
   try { who = (e.user && e.user.getEmail()) || Session.getActiveUser().getEmail() || ''; } catch (err) { /* not shared */ }
   const headers = {};
-  if (SITE_LOGIN) headers.Authorization = 'Basic ' + Utilities.base64Encode(SITE_LOGIN);
+  if (setting_('SITE_LOGIN')) headers.Authorization = 'Basic ' + Utilities.base64Encode(setting_('SITE_LOGIN'));
   let res;
   try {
     const answer = UrlFetchApp.fetch(SITE_URL + '/api/sheet-sync.php', {
       method: 'post', contentType: 'application/json', headers: headers, muteHttpExceptions: true,
       payload: JSON.stringify({
-        secret: SECRET, who: who, nextId: nextId_(), edited: edited,
+        identity: identity_(), who: who, nextId: nextId_(), edited: edited,
         games: order.map(function (k) { return games[k]; }),
       }),
     });
@@ -660,7 +610,7 @@ function onSheetEdit(e) {
       // not the site's answer: a login, a Cloudflare check, a missing file, a PHP error…
       const title = (/<title>([^<]*)<\/title>/i.exec(text) || [])[1] || text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
       const code = answer.getResponseCode();
-      const hint = code === 401 ? ' (the site wants a login: fill in SITE_LOGIN)'
+      const hint = code === 401 ? ' (the site wants a login: Script properties -> SITE_LOGIN)'
         : code === 403 ? ' (blocked; Cloudflare? allow /api/sheet-sync.php)'
         : code === 404 ? ' (is api/sheet-sync.php uploaded, and SITE_URL right?)'
         : code >= 500 ? ' (an error on the server: see its PHP error log)' : '';
@@ -751,12 +701,12 @@ function onModsEdit_(e) {
   let who = '';
   try { who = (e.user && e.user.getEmail()) || Session.getActiveUser().getEmail() || ''; } catch (err) { /* not shared */ }
   const headers = {};
-  if (SITE_LOGIN) headers.Authorization = 'Basic ' + Utilities.base64Encode(SITE_LOGIN);
+  if (setting_('SITE_LOGIN')) headers.Authorization = 'Basic ' + Utilities.base64Encode(setting_('SITE_LOGIN'));
   let res;
   try {
     const answer = UrlFetchApp.fetch(SITE_URL + '/api/sheet-sync.php', {
       method: 'post', contentType: 'application/json', headers: headers, muteHttpExceptions: true,
-      payload: JSON.stringify({ secret: SECRET, who: who, tab: MODS_TAB, mods: order.map(function (k) { return mods[k]; }) }),
+      payload: JSON.stringify({ identity: identity_(), who: who, tab: MODS_TAB, mods: order.map(function (k) { return mods[k]; }) }),
     });
     try {
       res = JSON.parse(answer.getContentText());
@@ -931,7 +881,45 @@ function cellValue_(v, col) {
   return v;
 }
 
-/** body: {changes: [{id, title, set: {column: change}}], adds: [{id, values: {column: value}}]} */
+/**
+ * Single cells chosen in the site's sync tool (Admin → Compare with the sheet):
+ * body: {cells: [{row, id, column, value, expect}]}. A cell is only written when
+ * its row still has that id and the cell still holds "expect" (what the site
+ * showed), so nothing changed meanwhile is overwritten. Formula cells never.
+ */
+function setCells_(body) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = sourceSheet_();
+    if (!sheet) return { ok: false, error: 'there is no tab "' + SOURCE_TAB + '"' };
+    const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+    const names = columnNames_(sheet);
+    const idCol = names.indexOf('id');
+    const results = [];
+    (body.cells || []).forEach(function (c) {
+      const row = Number(c.row);
+      const col = names.indexOf(String(c.column || '').toLowerCase());
+      const out = { row: row, column: c.column, id: c.id };
+      if (!(row >= FIRST_ROW) || row > sheet.getLastRow()) { out.error = 'row ' + row + ' is not there'; results.push(out); return; }
+      if (col === -1) { out.error = 'no column "' + c.column + '"'; results.push(out); return; }
+      const idNow = cellText_(sheet.getRange(row, idCol + 1).getValue(), tz).trim();
+      if (String(c.id) !== idNow) { out.error = 'row ' + row + ' is game ' + (idNow || '(none)') + ' now, not ' + c.id + ' (rows moved?)'; results.push(out); return; }
+      const cell = sheet.getRange(row, col + 1);
+      if (cell.getFormula()) { out.error = 'a formula cell'; results.push(out); return; }
+      const now = cellText_(cell.getValue(), tz);
+      if (c.expect !== undefined && c.expect !== null && !same_(now, c.expect)) { out.error = 'changed meanwhile (now: ' + now + ')'; results.push(out); return; }
+      cell.setValue(cellValue_(c.value, String(c.column).toLowerCase()));
+      out.written = true;
+      results.push(out);
+    });
+    return { ok: true, results: results };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** body: {changes: [{id, title, set: {column: change}}], adds: [{id, values: {column: value}}], deletes: [{id, title}]} */
 function applyChanges_(body) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -1071,11 +1059,54 @@ function applyChanges_(body) {
       return n;
     }
     const addedRows = [];
+    // games deleted on the site: their rows stay (the ids would move), marked as deleted
+    const typeCol = col('type');
+    // may the type cell hold "Deleted from site"? (a dropdown that rejects other values would make
+    // the whole write fail): only when there's no list, or the list has it
+    const typeOpts = typeCol !== -1 ? opts(typeCol) : {};
+    const canMark = typeCol !== -1 && (Object.keys(typeOpts).length === 0 || typeOpts[DELETED_TYPE.toLowerCase()] !== undefined);
+    const deletedValue = typeOpts[DELETED_TYPE.toLowerCase()] || DELETED_TYPE;
+    (body.deletes || []).forEach(function (del) {
+      const id = String(del.id);
+      const rows = (rowsOf[id] || []).filter(function (r) { return same_(values[r][nameCol], del.title); });
+      if (!rows.length) { results.push({ id: id, error: 'no rows with id ' + id + ' and the name "' + del.title + '"; not marked' }); return; }
+      const when = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+      let marked = 0;
+      rows.forEach(function (r) {
+        const was = typeCol !== -1 ? cellText_(values[r][typeCol], tz) : '';
+        if (same_(was, DELETED_TYPE)) return; // marked already
+        if (canMark && !formulas[r][typeCol]) {
+          try { sheet.getRange(r + 1, typeCol + 1).setValue(deletedValue); SpreadsheetApp.flush(); values[r][typeCol] = deletedValue; marked++; }
+          catch (err) { /* not allowed after all: the note below still says it */ }
+        }
+        // the note keeps the old type, to put it back when the game comes back
+        const nameCell = sheet.getRange(r + 1, nameCol + 1);
+        const old = String(nameCell.getNote() || '');
+        if (old === '' || old.indexOf(NOTE_PREFIX) === 0) {
+          nameCell.setNote(NOTE_PREFIX + 'deleted on the site on ' + when + ' (type was "' + was + '"). The row stays, so the ids below don\'t move.');
+        }
+      });
+      results.push({ id: id, deleted: true, rows: rows.length, typed: marked,
+        note: canMark ? undefined : 'the type dropdown has no "' + DELETED_TYPE + '": only a note on the name' });
+    });
     (body.adds || []).forEach(function (add) {
       const id = String(add.id);
       const title = String((add.values || {})["name's"] || '');
-      if ((rowsOf[id] || []).some(function (r) { return same_(values[r][nameCol], title); })) {
-        results.push({ id: id, written: 0 }); // already there
+      const existing = (rowsOf[id] || []).filter(function (r) { return same_(values[r][nameCol], title); });
+      if (existing.length) {
+        // already there: a game that was deleted on the site and is back (a roll back): unmark its rows
+        let back = 0;
+        existing.forEach(function (r) {
+          const nameCell = sheet.getRange(r + 1, nameCol + 1);
+          const note = String(nameCell.getNote() || '');
+          if (typeCol !== -1 && !formulas[r][typeCol] && same_(values[r][typeCol], DELETED_TYPE)) {
+            const m = /type was "([^"]*)"/.exec(note);
+            const type = m && m[1] !== '' ? m[1] : 'Game';
+            try { sheet.getRange(r + 1, typeCol + 1).setValue(type); SpreadsheetApp.flush(); values[r][typeCol] = type; back++; } catch (err) { /* left as it is */ }
+          }
+          if (note.indexOf(NOTE_PREFIX + 'deleted on the site') === 0) nameCell.setNote('');
+        });
+        results.push({ id: id, written: back, back: back > 0 });
         return;
       }
       const row = ++lastNamed; // the first free row below the last game
@@ -1087,7 +1118,7 @@ function applyChanges_(body) {
         if (cell.getFormula()) return;
         let v = add.values[name];
         const o = opts(c);
-        if (name === 'genre or tags' || name === 'characters' || name === 'creator(s) \\ publisher') {
+        if (name === 'common tags' || name === 'characters' || name === 'creator(s) \\ publisher') {
           v = listOf_(v).map(function (x) { return o[x.toLowerCase()] || x; }).join(', ');
         } else if (o[String(v).toLowerCase()]) v = o[String(v).toLowerCase()];
         cell.setValue(cellValue_(v, name));
