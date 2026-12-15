@@ -653,15 +653,15 @@ formulas. The site's game id is that same id.
   engine = every engine it used, oldest first ("Unity, Godot"; the engine
   filter knows both); playtime = the longest; made by = everyone in any
   build; platforms = of its builds with an archive build id.
-- *Game info* (`SHARED_COLUMNS`: age restriction, screenshots, genre or tags,
+- *Game info* (`SHARED_COLUMNS`: age restriction, screenshots, common tags,
   characters, developed for jam): edited in one row, copied to all rows.
 - *Empty cells:* on every sync, an empty ("?" or blank) cell in
   `FILL_COLUMNS` (game info plus engine, playtime, creator(s), description)
   gets the value of the game's newest build that has one.
-- *Menu "Pony Games" → "List games with different descriptions"* (in the
-  sheet, after reloading it) writes the tab `different descriptions` from the
-  current `source`: every game whose builds have more than one description,
-  one line per description with its versions and rows (a link to the row).
+- *Admin → Games → "Compare with the sheet"* (`admin/sheet.php`): sync either
+  way with a preview first (sheet → site, games only in the sheet, site →
+  sheet), and the games whose builds have different descriptions. An empty
+  value never overwrites a filled one, and links and "made by" stay per build.
 - *Description:* two spaces in the sheet are a new line on the site (and the
   other way round). The cards' short text is always the first 50 characters
   of the description (no separate field any more).

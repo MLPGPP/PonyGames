@@ -117,6 +117,8 @@ function save_content(string $which, array $data, string $what, array $shots = [
             @unlink($tmp);
             throw new RuntimeException('could not write ' . CONTENT_FILES[$which]['file']);
         }
+        // remember the highest game / mod id ever saved: a deleted one's id is never given out again
+        if ($which === 'games' || $which === 'mods') note_highest_id($which, (array)($data[$which] ?? []));
         $who = $GLOBALS['CONTENT_WHO'] ?? (function_exists('admin_who') ? admin_who() : ''); // api/sheet-sync.php: "Google Sheet"
         db()->prepare('INSERT INTO content_log (file, what, created_at, backup, who, shots) VALUES (?, ?, ?, ?, ?, ?)')
             ->execute([$which, mb_substr($what, 0, 300), time(), $backup, $who, $shots ? json_encode(array_values($shots)) : '']);
@@ -262,8 +264,32 @@ function next_game_id(array $games): int
 {
     $max = -1;
     foreach ($games as $g) $max = max($max, (int)$g['id']);
-    // the sheet's "source" tab numbers games by itself: take the id it will give this one (inc/sheet_sync.php)
-    return max($max + 1, sheet_next_id());
+    // With the Google Sheet: its "source" tab numbers the games (by the order of the names), and the
+    // site must use the same numbers, so the new game gets the id the sheet will give it (inc/sheet_sync.php).
+    $sheet = sheet_next_id(true); // asks the sheet now; can't be reached: no new game for the moment (no clashing ids)
+    if ($sheet > 0) {
+        if ($sheet <= $max) throw new RuntimeException("the sheet's next id is #$sheet, but the site already has games up to #$max"
+            . ' (games added while the sheet was not connected?). Add those to the sheet first, so the numbers match again');
+        return $sheet;
+    }
+    // without the sheet: never an id a game had before (deleted since), see highest_id_ever()
+    return max($max + 1, highest_id_ever('games') + 1);
+}
+
+/**
+ * The id a new game will probably get, without asking the Google Sheet (that takes seconds):
+ * for showing on a page. The real id comes from next_game_id() when the game is made.
+ */
+function next_game_id_guess(array $games): int
+{
+    $max = -1;
+    foreach ($games as $g) $max = max($max, (int)$g['id']);
+    $guess = max($max + 1, highest_id_ever('games') + 1);
+    if (function_exists('sheet_sync_enabled') && sheet_sync_enabled()) {
+        $guess = max($guess, (int)((sheet_sync_status() ?? [])['next_id'] ?? 0));
+        foreach ((array)(sheet_queue_load()['adds'] ?? []) as $q) $guess = max($guess, (int)($q['id'] ?? 0) + 1);
+    }
+    return $guess;
 }
 
 /** Builds a games.json entry from the admin game form. Unknown keys of $old are kept. */

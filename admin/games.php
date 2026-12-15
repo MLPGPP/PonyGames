@@ -54,6 +54,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 }
                 header('Location: games.php'); exit;
             }
+            if (($_POST['do'] ?? '') === 'sheet-retry') {
+                sheet_retry_queue(true);
+                $left = sheet_queue_count();
+                $_SESSION['admin_flash'] = $left ? 'The sheet still can\'t be reached: ' . (string)(sheet_queue_load()['last_error'] ?? '') . '. The changes keep waiting.' : 'The waiting changes were sent to the Google Sheet.';
+                // back to the admin page it was pressed on
+                $ref = (string)($_SERVER['HTTP_REFERER'] ?? '');
+                $path = (string)parse_url($ref, PHP_URL_PATH);
+                $qs = (string)parse_url($ref, PHP_URL_QUERY);
+                header('Location: ' . (preg_match('#^/admin/[a-z0-9_-]*(\.php)?$#', $path) ? $path . ($qs !== '' ? '?' . $qs : '') : 'games.php')); exit;
+            }
             if (($_POST['do'] ?? '') === 'sheet-sync') {
                 $st = sheet_sync_now();
                 $_SESSION['admin_flash'] = $st['ok'] ? 'Sent ' . $st['rows'] . ' games to the Google Sheet.' : 'Google Sheet sync failed: ' . $st['error'];
@@ -76,7 +86,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $title = $list[$index]['title'];
                 array_splice($list, $index, 1);
                 save_content('games', $data, "Deleted game #$id $title");
-                $_SESSION['admin_flash'] = "Deleted “{$title}”. A backup of the old games.json was saved.";
+                // (not with the Google Sheet: there the sheet numbers the games)
+                $reuse = !empty($_POST['reuse_id']) && !sheet_sync_enabled() && (int)$id > max(array_map(fn($g) => (int)$g['id'], $list ?: [['id' => -1]]));
+                if ($reuse) release_highest_id('games', $list); // the next new game gets this id again
+                $_SESSION['admin_flash'] = "Deleted “{$title}”. A backup of the old games.json was saved." . ($reuse ? " Its id #$id will be given to the next new game." : '');
                 header('Location: games.php'); exit;
             }
 
@@ -140,7 +153,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     $pos = array_search((string)$id, $ids, true);
                     if ($pos !== false && isset($ids[$pos + 1])) $goto = $ids[$pos + 1];
                 }
-                header('Location: games.php?id=' . urlencode($goto)); exit;
+                // a draft of a submission: back to the editor with the link to that submission
+                $subBack = (int)($_POST['sub'] ?? 0);
+                header('Location: games.php?id=' . urlencode($goto) . ($subBack && $goto === $id ? '&sub=' . $subBack : '')); exit;
             }
         } catch (Throwable $e) {
             $errors[] = $e->getMessage();
@@ -195,12 +210,24 @@ if ($editing):
     $socialLines = implode("\n", array_map(fn($s) => isset($s['label']) && $s['label'] !== '' ? $s['label'] . ' | ' . $s['url'] : $s['url'], (array)($g['socials'] ?? [])));
 ?>
   <p><a href="games.php">← All games</a><?php if ($g['id'] !== null && !$isNew && !game_hidden($g)): ?> · <a href="<?= h(game_path($g)) ?>" target="_blank">View on the site ↗</a><?php endif ?></p>
+<?php
+  // a draft of an open submission ("Edit before publishing" on the submission): say so, with the way back
+  $draftOf = null;
+  if (!$isNew && $g['id'] !== null) {
+      $st = db()->query("SELECT id, data FROM submissions WHERE status = 'open' AND kind = 'game'");
+      foreach ($st as $sr) { $sdx = json_decode((string)$sr['data'], true); if ((string)($sdx['draft']['game'] ?? '') === (string)$g['id']) { $draftOf = (int)$sr['id']; break; } }
+  }
+  if ($draftOf): ?>
+  <p class="flash">Draft from <strong>submission #<?= $draftOf ?></strong>: change what you like, upload builds and save. It stays hidden until you accept the submission. <a href="./?view=submission&amp;id=<?= $draftOf ?>">Back to the submission to accept it →</a></p>
+<?php endif ?>
   <h2><?= $isNew ? 'New game' : 'Edit game #' . h((string)$g['id']) ?></h2>
 
   <form method="post" enctype="multipart/form-data" class="editor">
     <input type="hidden" name="csrf" value="<?= h($csrf) ?>">
     <input type="hidden" name="id" value="<?= $isNew ? '' : h((string)$g['id']) ?>">
     <input type="hidden" name="do" value="save">
+<?php if (!empty($draftOf)): ?>    <input type="hidden" name="sub" value="<?= (int)$draftOf ?>">
+<?php endif ?>
 
     <div class="panel">
       <h3>Basics</h3>
@@ -405,6 +432,10 @@ if ($editing):
     <form method="post" class="stack">
       <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= h((string)$g['id']) ?>"><input type="hidden" name="do" value="delete">
       <label class="check"><input type="checkbox" name="confirm" value="1" required> Yes, remove “<?= h($g['title']) ?>” from games.json</label>
+<?php if (!sheet_sync_enabled() && (int)$g['id'] >= max(array_map('intval', array_keys(all_games())))): // only the newest game's id can be given out again (with the sheet: the sheet numbers them) ?>
+      <label class="check"><input type="checkbox" name="reuse_id" value="1"> Give its id #<?= (int)$g['id'] ?> to the next new game
+        <span class="muted">(only for a test or a mistake: reviews, likes, bookmarks, counts, links and pictures of #<?= (int)$g['id'] ?> would go to that game)</span></label>
+<?php endif ?>
       <div><button class="danger">Delete game</button></div>
     </form>
   </details>
@@ -454,11 +485,7 @@ if ($editing):
 <?php if ($copyTab !== ''): ?>    <button class="small" title="Rewrites the tab “<?= h($copyTab) ?>” with the whole list">Sync now</button>
 <?php endif ?>
   </form>
-  <form method="post" class="sheet-sync" data-busy="Getting the games… (can take a minute)">
-    <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="sheet-import">
-    <span class="muted">Games that are in “source” but not on the site yet (they come in hidden):</span>
-    <button class="small">Add them to the site</button>
-  </form>
+  <p class="sheet-sync"><span class="muted">Sync with “source” either way, with a preview first (also games only in the sheet, and different descriptions):</span> <a class="button small" href="sheet.php">Compare with the sheet</a></p>
 <?php endif ?>
   <form method="post" id="bulk" class="bulk-bar">
     <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="bulk-visibility">

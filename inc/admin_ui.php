@@ -107,7 +107,7 @@ function admin_head(string $title): void
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<meta name="robots" content="noindex, nofollow"><title>' . h($title) . ' | Pony Games admin</title>'
         . '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Silkscreen&amp;display=swap">'
-        . '<link rel="stylesheet" href="admin.css?v=43"></head><body>';
+        . '<link rel="stylesheet" href="admin.css?v=51"></head><body>';
 }
 
 /** The menu at the top of every admin page. $counts: reports, submissions. */
@@ -147,6 +147,15 @@ function admin_nav(string $active, array $counts = []): void
         . $item('archive.php', 'Archive', ['archive'])
         . '</nav><div class="header__me"><span class="who">' . $me . '</span>'
         . '<form method="post" action="./"><input type="hidden" name="csrf" value="' . h($_SESSION['csrf'] ?? '') . '"><input type="hidden" name="do" value="logout"><button class="logout">Log out</button></form></div></header>';
+    // changes that couldn't reach the Google Sheet: tried again in the background, and shown here
+    if (function_exists('sheet_queue_count') && ($waiting = sheet_queue_count()) > 0) {
+        sheet_retry_queue();
+        $q = sheet_queue_load();
+        echo '<div class="sheet-waiting"><form method="post" action="games.php"><input type="hidden" name="csrf" value="' . h($_SESSION['csrf'] ?? '') . '"><input type="hidden" name="do" value="sheet-retry">'
+            . '⚠ ' . $waiting . ' change' . ($waiting === 1 ? '' : 's') . ' for the Google Sheet are waiting since ' . h(date('M j, H:i', (int)($q['since'] ?? time())))
+            . ': the sheet could not be reached (' . h((string)($q['last_error'] ?? '')) . '). They are sent again by themselves every few minutes. '
+            . '<button class="small">Try now</button></form></div>';
+    }
 }
 
 /**

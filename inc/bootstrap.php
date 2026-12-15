@@ -322,6 +322,46 @@ function link_site(string $url): string
  * the website folder (anything inside can be downloaded); the default is
  * ../ponygames-data/, next to the website folder.
  */
+/**
+ * The highest game or mod id ($kind 'games' / 'mods') the site ever saved, or -1.
+ * Kept in ids.json next to the database (save_content() notes it), so the id
+ * of a deleted game or mod is never given to a new one: its reviews, likes,
+ * counts, links and pictures belong to the old one.
+ */
+function highest_id_ever(string $kind): int
+{
+    $file = dirname(community_db_path()) . '/ids.json';
+    $data = is_file($file) ? json_decode((string)@file_get_contents($file), true) : null;
+    return (int)($data[$kind] ?? -1);
+}
+
+/** Notes the highest id in a list of games or mods (when it's higher than the one noted) */
+function note_highest_id(string $kind, array $list): void
+{
+    $max = -1;
+    foreach ($list as $it) if (is_array($it) && is_numeric($it['id'] ?? null)) $max = max($max, (int)$it['id']);
+    if ($max <= highest_id_ever($kind)) return;
+    $file = dirname(community_db_path()) . '/ids.json';
+    $data = is_file($file) ? (json_decode((string)@file_get_contents($file), true) ?: []) : [];
+    $data[$kind] = $max;
+    @file_put_contents($file, json_encode($data), LOCK_EX);
+}
+
+/**
+ * After deleting the game or mod with the highest id: let that id be given out
+ * again (Admin → delete → "give its id to the next new …"). The noted highest
+ * id goes back to the highest one still in $list.
+ */
+function release_highest_id(string $kind, array $list): void
+{
+    $max = -1;
+    foreach ($list as $it) if (is_array($it) && is_numeric($it['id'] ?? null)) $max = max($max, (int)$it['id']);
+    $file = dirname(community_db_path()) . '/ids.json';
+    $data = is_file($file) ? (json_decode((string)@file_get_contents($file), true) ?: []) : [];
+    $data[$kind] = $max;
+    @file_put_contents($file, json_encode($data), LOCK_EX);
+}
+
 function community_db_path(): string
 {
     return env('COMMUNITY_DB', dirname(realpath(ROOT) ?: ROOT) . '/ponygames-data/community.sqlite');

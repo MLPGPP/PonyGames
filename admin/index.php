@@ -128,6 +128,49 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $_SESSION['admin_flash'] = 'Account deleted.';
                 header('Location: ./?view=users'); exit;
             // ---- submissions ----
+            case 'sub-draft':
+                // a new game: first as a hidden draft in Admin → Games (edit, upload builds), then accept it here
+                $st = $pdo->prepare('SELECT * FROM submissions WHERE id = ?');
+                $st->execute([$id]);
+                $sub = $st->fetch();
+                if (!$sub || !in_array($sub['kind'], ['game', 'mod'], true) || $sub['status'] !== 'open') { $_SESSION['admin_flash'] = 'Only an open new game or mod can be edited first.'; break; }
+                $isModDraft = $sub['kind'] === 'mod';
+                $dWord = $isModDraft ? 'mod' : 'game';
+                $sd = json_decode($sub['data'], true) ?: [];
+                $draftId = (string)($sd['draft'][$dWord] ?? '');
+                if ($draftId === '' || !isset(($isModDraft ? all_mods() : all_games())[$draftId])) {
+                    try {
+                        if ($isModDraft) {
+                            // a mod: hidden in mods.json, its pictures in sm/<id>/
+                            $mdata = load_content('mods');
+                            $mdata['mods'] ??= [];
+                            $mdata['bases'] = (object)($mdata['bases'] ?? []);
+                            $newModId = next_mod_id($mdata['mods']);
+                            $paths = publish_submission_images($sd['images'] ?? [], MOD_SHOT_FOLDER . '/' . $newModId, 0);
+                            $m = build_mod_json($sd['values'] ?? [], null, $newModId, $paths);
+                            $m['hidden'] = true;
+                            $mdata['mods'][] = $m;
+                            save_content('mods', $mdata, 'Draft from submission #' . $id . ' as mod #' . $newModId . ' ' . $m['title'] . ' (hidden)');
+                            $draftId = (string)$newModId;
+                        } else {
+                            $content = load_content('games');
+                            $newId = next_game_id($content['games']);
+                            $paths = publish_submission_images($sd['images'] ?? [], 's/' . $newId, 0);
+                            $g = set_game_visibility(build_game_json($sd['values'] ?? [], null, $newId, $paths), 'review');
+                            $content['games'][] = $g;
+                            save_content('games', $content, 'Draft from submission #' . $id . ' as game #' . $newId . ' ' . $g['title'] . ' (hidden)');
+                            $draftId = (string)$newId;
+                        }
+                    } catch (Throwable $e) {
+                        $_SESSION['admin_flash'] = 'Could not make the draft: ' . $e->getMessage() . '. Nothing was changed.';
+                        header('Location: ./?view=submission&id=' . $id); exit;
+                    }
+                }
+                // what was chosen for the sender (stars, badge, message) waits for the accept
+                $sd['draft'] = [$dWord => $draftId, 'stars' => max(0, min(20, (int)($_POST['stars'] ?? 0))), 'badge' => (string)($_POST['badge'] ?? ''), 'reply' => mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500)];
+                $pdo->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sd, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]);
+                $_SESSION['admin_flash'] = 'Draft ' . $dWord . ' #' . $draftId . ' made (hidden). Edit it, upload builds, and save; then accept the submission to put it on the site.';
+                header('Location: ' . ($isModDraft ? 'mods' : 'games') . '.php?id=' . urlencode($draftId) . '&sub=' . $id); exit;
             case 'sub-accept':
             case 'sub-reject':
                 $st = $pdo->prepare('SELECT * FROM submissions WHERE id = ?');
@@ -136,7 +179,49 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     $accepted = $_POST['do'] === 'sub-accept';
                     $published = '';
                     $pubNote = '';
-                    if ($accepted && !empty($_POST['publish'])) {
+                    $sdDraft = json_decode($sub['data'], true) ?: [];
+                    $isModDraft = $sub['kind'] === 'mod';
+                    $dWord = $isModDraft ? 'mod' : 'game';
+                    $draftId = in_array($sub['kind'], ['game', 'mod'], true) ? (string)($sdDraft['draft'][$dWord] ?? '') : '';
+                    if ($draftId !== '' && !isset(($isModDraft ? all_mods() : all_games())[$draftId])) $draftId = ''; // the draft was deleted
+                    if ($draftId !== '' && $isModDraft) {
+                        // a mod edited first as a draft (sub-draft): that mod is the one
+                        $newModId = (int)$draftId;
+                        $mdata = load_content('mods');
+                        $mdata['bases'] = (object)($mdata['bases'] ?? []);
+                        foreach ($mdata['mods'] as &$dm) {
+                            if ((string)$dm['id'] !== $draftId) continue;
+                            if ($accepted && !empty($_POST['publish'])) {
+                                $dm = set_game_visibility($dm, 'site');
+                                $published = (string)$dm['title'];
+                            } elseif (!$accepted && !empty($_POST['drop_draft'])) {
+                                $dm = null;
+                            }
+                        }
+                        unset($dm);
+                        $mdata['mods'] = array_values(array_filter($mdata['mods']));
+                        if ($published !== '' || (!$accepted && !empty($_POST['drop_draft']))) {
+                            save_content('mods', $mdata, ($accepted ? 'Published' : 'Deleted the draft of') . ' submission #' . $id . ' (mod #' . $draftId . ')');
+                        }
+                    } elseif ($draftId !== '') {
+                        // edited first as a draft (sub-draft): that game is the one
+                        $newId = (int)$draftId;
+                        $content = load_content('games');
+                        foreach ($content['games'] as &$dg) {
+                            if ((string)$dg['id'] !== $draftId) continue;
+                            if ($accepted && !empty($_POST['publish'])) {
+                                $dg = set_game_visibility($dg, 'site');
+                                $published = (string)$dg['title'];
+                            } elseif (!$accepted && !empty($_POST['drop_draft'])) {
+                                $dg = null; // rejected: the draft goes
+                            }
+                        }
+                        unset($dg);
+                        $content['games'] = array_values(array_filter($content['games']));
+                        if ($published !== '' || (!$accepted && !empty($_POST['drop_draft']))) {
+                            save_content('games', $content, ($accepted ? 'Published' : 'Deleted the draft of') . ' submission #' . $id . ' (game #' . $draftId . ')');
+                        }
+                    } elseif ($accepted && !empty($_POST['publish'])) {
                         // put it straight into games.json (with the pictures in s/<id>/)
                         try {
                             $sd = json_decode($sub['data'], true) ?: [];
@@ -250,7 +335,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         $gid = $isEdit ? (string)$sub['game_id'] : ($isRes ? '' : ($isModSub ? (isset($newModId) ? 'm' . $newModId : '') : (string)($newId ?? '')));
                         $games2 = community_items(); // games and mods ("m<id>")
                         $name = $isEdit ? (string)($games2[$gid]['title'] ?? 'a game') : (string)($sd['values'][$isRes ? 'name' : 'title'] ?? 'your game');
-                        $live = $accepted && $gid !== '' && isset($games2[$gid]);
+                        $live = $accepted && $gid !== '' && isset($games2[$gid]) && ($draftId === '' || $published !== ''); // a draft kept hidden isn't live
                         $reply = mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500);
                         $body = $reply !== '' ? $reply : ($accepted
                             ? ($isEdit ? 'Thanks for helping keep the info right!' : ($live || ($isRes && $published !== '') ? 'It\'s on the site now. Thanks for sharing it!' : 'It will be on the site soon. Thanks for sharing it!'))
@@ -281,11 +366,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         'accepted' => $accepted, 'edit' => $isEdit,
                         'name' => $isEdit ? (string)($gamesD[$gidD]['title'] ?? 'game #' . $gidD) : (string)($sd['values']['title'] ?? $sd['values']['name'] ?? 'untitled'),
                         'resource' => $sub['kind'] === 'resource', 'mod' => $sub['kind'] === 'mod',
-                        'game_id' => $gidD, 'live' => $accepted && $gidD !== '' && isset($gamesD[$gidD]),
+                        'game_id' => $gidD, 'live' => $accepted && $gidD !== '' && isset($gamesD[$gidD]) && ($draftId === '' || $published !== ''),
                         'reply' => mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500), 'notified' => $uid > 0,
                         'rewards' => implode(' and ', $rewards), 'by' => admin_who(), 'member' => $member, 'published' => $published !== '',
                     ]);
-                    $_SESSION['admin_flash'] = !$accepted ? 'Marked as rejected.'
+                    if ($draftId !== '' && $accepted && $published === '') $_SESSION['admin_flash'] = 'Accepted. ' . ucfirst($dWord) . ' #' . $draftId . ' stays hidden: put it on the site in ' . ($isModDraft ? 'Admin → Mods (Visibility).' : 'Admin → Games (Visibility).');
+                    elseif ($draftId !== '') $_SESSION['admin_flash'] = $accepted ? 'Accepted and put ' . $dWord . ' #' . $draftId . ' “' . $published . '” on the site.' : 'Marked as rejected' . (!empty($_POST['drop_draft']) ? ', and the draft ' . $dWord . ' #' . $draftId . ' was deleted.' : '; the draft ' . $dWord . ' #' . $draftId . ' stays (hidden).');
+                    else $_SESSION['admin_flash'] = !$accepted ? 'Marked as rejected.'
                         : ($published !== '' ? "Accepted and published “{$published}” to " . ($sub['kind'] === 'resource' ? 'resources.json.' : (in_array($sub['kind'], ['mod', 'modedit'], true) ? 'mods.json.' : 'games.json.')) . $pubNote
                             : 'Marked as accepted. Don\'t forget to put it in ' . ($sub['kind'] === 'resource' ? 'resources.json!' : (in_array($sub['kind'], ['mod', 'modedit'], true) ? 'the mods (Admin → Mods)!' : 'games.json!')));
                 }
@@ -504,20 +591,36 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
       <textarea class="json" readonly rows="18"><?= h(json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) ?></textarea></details>
     </div>
     <?php endif ?>
+    <?php
+      // edited first as a draft? (Admin → Mods, hidden until accepted here)
+      $draft = !$isEdit ? ($d['draft'] ?? null) : null;
+      $draftMod = $draft ? ($allM[(string)($draft['mod'] ?? '')] ?? null) : null;
+    ?>
     <div class="panel">
       <?php if ($sub['status'] === 'open'): ?>
       <h3>Decision</h3>
+<?php if ($draftMod): ?>
+      <p class="flash">Draft: <strong>mod #<?= h((string)$draftMod['id']) ?> <?= h($draftMod['title']) ?></strong> (<?= h(strtolower(GAME_VISIBILITY[game_visibility($draftMod)])) ?>) · <a href="mods.php?id=<?= h((string)$draftMod['id']) ?>&amp;sub=<?= (int)$sub['id'] ?>">edit it, upload builds →</a></p>
+<?php endif ?>
       <form method="post" class="stack">
         <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= (int)$sub['id'] ?>">
-        <label>Message for the sender (optional, members see it under the bell) <input name="reply" maxlength="500" placeholder="e.g. Thanks, it's on the site now!"></label>
-        <?php if ($sub['user_id']): ?>
+        <label>Message for the sender (optional, members see it under the bell) <input name="reply" maxlength="500" placeholder="e.g. Thanks, it's on the site now!" value="<?= h((string)($draft['reply'] ?? '')) ?>"></label>
+        <?php if ($sub['user_id']): $badgeNow = $draft ? (string)$draft['badge'] : ($isEdit ? 'fact-checker' : ''); ?>
         <div class="row">
-          <label>Gold stars <input type="number" name="stars" value="1" min="0" max="20"></label>
-          <label>Badge <select name="badge"><option value="">none</option><?php foreach (BADGES as $bid => $b): ?><option value="<?= h($bid) ?>"<?= $isEdit && $bid === 'fact-checker' ? ' selected' : '' ?>><?= $b[2] ?> <?= h($b[0]) ?></option><?php endforeach ?></select></label>
+          <label>Gold stars <input type="number" name="stars" value="<?= (int)($draft['stars'] ?? 1) ?>" min="0" max="20"></label>
+          <label>Badge <select name="badge"><option value="">none</option><?php foreach (BADGES as $bid => $b): ?><option value="<?= h($bid) ?>"<?= $bid === $badgeNow ? ' selected' : '' ?>><?= $b[2] ?> <?= h($b[0]) ?></option><?php endforeach ?></select></label>
         </div>
         <?php else: ?><p class="muted">Sent without an account, so no stars or badges.</p><?php endif ?>
-        <label class="check"><input type="checkbox" name="publish" value="1" checked> Publish it to the mods right away<?= $paths ? ' (with the pictures in ' . MOD_SHOT_FOLDER . '/' . $mid . '/)' : '' ?>. You can still edit it afterwards in Admin → Mods.</label>
+<?php if ($draftMod): ?>
+        <label class="check"><input type="checkbox" name="publish" value="1" checked> On accept: put mod #<?= h((string)$draftMod['id']) ?> on the site (unticked: it stays hidden)</label>
+        <label class="check"><input type="checkbox" name="drop_draft" value="1" checked> On reject: delete the draft mod #<?= h((string)$draftMod['id']) ?></label>
         <div class="row"><button name="do" value="sub-accept">✓ Accept</button><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
+<?php else: ?>
+        <label class="check"><input type="checkbox" name="publish" value="1" checked> Publish it to the mods right away<?= $paths ? ' (with the pictures in ' . MOD_SHOT_FOLDER . '/' . $mid . '/)' : '' ?>. You can still edit it afterwards in Admin → Mods.</label>
+        <div class="row"><button name="do" value="sub-accept">✓ Accept</button><?php if (!$isEdit): ?><button name="do" value="sub-draft" title="Makes it a hidden mod in Admin → Mods first: edit it, upload builds, then come back here to accept">✎ Edit before publishing</button><?php endif ?><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
+<?php if (!$isEdit): ?>        <p class="muted">“Edit before publishing”: the mod is made hidden (with the pictures), so you can change everything and upload builds in the mod editor. It gets its id now. Then accept it here.</p>
+<?php endif ?>
+<?php endif ?>
       </form>
       <?php else: ?>
       <p><?= $sub['status'] === 'accepted' ? '✓ Accepted' : '✗ Rejected' ?> on <?= $when((int)$sub['reviewed_at']) ?><?= $sub['reply'] !== '' ? ': “' . h($sub['reply']) . '”' : '' ?>
@@ -597,7 +700,10 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
       $d = json_decode($sub['data'], true) ?: [];
       $isEdit = $sub['kind'] === 'edit';
       $game = $isEdit ? ($games[(string)$sub['game_id']] ?? null) : null;
-      $nextId = $games ? max(array_map('intval', array_keys($games))) + 1 : 1;
+      // the id it will probably get (no call to the Google Sheet here: that made this page slow);
+      // the real id is asked when it's published or made a draft
+      $nextId = next_game_id_guess(array_values(all_games()));
+      $idProblem = '';
       $gid = $isEdit ? (string)$sub['game_id'] : (string)$nextId;
       $first = $isEdit && $game ? count($game['screenshots'] ?? []) + 1 : 0;
       $paths = [];
@@ -686,20 +792,37 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
     </div>
     <?php endif ?>
 
+    <?php
+      // edited first as a draft? (Admin → Games, hidden until accepted here)
+      $draft = !$isEdit ? ($d['draft'] ?? null) : null;
+      $draftGame = $draft ? (all_games()[(string)$draft['game']] ?? null) : null;
+    ?>
     <div class="panel">
       <?php if ($sub['status'] === 'open'): ?>
       <h3>Decision</h3>
+<?php if ($draftGame): ?>
+      <p class="flash">Draft: <strong>game #<?= h((string)$draftGame['id']) ?> <?= h($draftGame['title']) ?></strong> (<?= h(strtolower(GAME_VISIBILITY[game_visibility($draftGame)])) ?>) · <a href="games.php?id=<?= h((string)$draftGame['id']) ?>&amp;sub=<?= (int)$sub['id'] ?>">edit it, upload builds →</a></p>
+<?php endif ?>
       <form method="post" class="stack">
         <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= (int)$sub['id'] ?>">
-        <label>Message for the sender (optional, members see it on their account page) <input name="reply" maxlength="500" placeholder="e.g. Thanks, it's on the site now!"></label>
-        <?php if ($sub['user_id']): ?>
+        <label>Message for the sender (optional, members see it on their account page) <input name="reply" maxlength="500" placeholder="e.g. Thanks, it's on the site now!" value="<?= h((string)($draft['reply'] ?? '')) ?>"></label>
+        <?php if ($sub['user_id']): $badgeNow = $draft ? (string)$draft['badge'] : ($isEdit ? 'fact-checker' : ($sub['is_dev'] ? 'game-dev' : 'game-hunter')); ?>
         <div class="row">
-          <label>Gold stars <input type="number" name="stars" value="1" min="0" max="20"></label>
-          <label>Badge <select name="badge"><option value="">none</option><?php foreach (BADGES as $bid => $b): ?><option value="<?= h($bid) ?>"<?= $bid === ($isEdit ? 'fact-checker' : ($sub['is_dev'] ? 'game-dev' : 'game-hunter')) ? ' selected' : '' ?>><?= $b[2] ?> <?= h($b[0]) ?></option><?php endforeach ?></select></label>
+          <label>Gold stars <input type="number" name="stars" value="<?= (int)($draft['stars'] ?? 1) ?>" min="0" max="20"></label>
+          <label>Badge <select name="badge"><option value="">none</option><?php foreach (BADGES as $bid => $b): ?><option value="<?= h($bid) ?>"<?= $bid === $badgeNow ? ' selected' : '' ?>><?= $b[2] ?> <?= h($b[0]) ?></option><?php endforeach ?></select></label>
         </div>
         <?php else: ?><p class="muted">Sent without an account, so no stars or badges.</p><?php endif ?>
-        <label class="check"><input type="checkbox" name="publish" value="1" checked> Publish it to games.json right away<?= $shotItems !== null && $paths ? ' (and save the pictures in ' . h(dirname(ltrim($paths[0], '/'))) . '/ in this order)' : (!empty($d['images']) ? ' (and put the pictures in s/' . h($gid) . '/)' : '') ?></label>
+<?php if ($draftGame): ?>
+        <label class="check"><input type="checkbox" name="publish" value="1" checked> On accept: put game #<?= h((string)$draftGame['id']) ?> on the site (unticked: it stays hidden)</label>
+        <label class="check"><input type="checkbox" name="drop_draft" value="1" checked> On reject: delete the draft game #<?= h((string)$draftGame['id']) ?> (its rows in the sheet are marked “Deleted from site”)</label>
         <div class="row"><button name="do" value="sub-accept">✓ Accept</button><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
+<?php else: ?>
+        <?php if (!$isEdit && $idProblem !== ''): ?><p class="flash flash--error"><?= h($idProblem) ?></p><?php endif ?>
+        <label class="check"><input type="checkbox" name="publish" value="1" checked> Publish it to games.json right away<?= $shotItems !== null && $paths ? ' (and save the pictures in ' . h(dirname(ltrim($paths[0], '/'))) . '/ in this order)' : (!empty($d['images']) ? ' (and put the pictures in s/' . h($gid) . '/)' : '') ?></label>
+        <div class="row"><button name="do" value="sub-accept">✓ Accept</button><?php if (!$isEdit): ?><button name="do" value="sub-draft" title="Makes it a hidden game in Admin → Games first: edit it, upload builds, then come back here to accept">✎ Edit before publishing</button><?php endif ?><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
+<?php if (!$isEdit): ?>        <p class="muted">“Edit before publishing”: the game is made hidden (with the pictures), so you can change everything and upload builds in the game editor. It gets its id now (also in the sheet). Then accept it here.</p>
+<?php endif ?>
+<?php endif ?>
       </form>
       <?php else: ?>
       <p><?= $sub['status'] === 'accepted' ? '✓ Accepted' : '✗ Rejected' ?> on <?= $when((int)$sub['reviewed_at']) ?><?= $sub['reply'] !== '' ? ': “' . h($sub['reply']) . '”' : '' ?></p>

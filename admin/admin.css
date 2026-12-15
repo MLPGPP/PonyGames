@@ -750,3 +750,31 @@ label.chip--small span { padding: .15rem .55rem; font-size: .78rem; }
 .editor label[hidden], .editor [data-other-field][hidden] { display: none; }
 /* Archive: mod builds with a problem */
 tr.mod-build--problem td { background: rgba(224, 161, 0, .10); }
+/* Google Sheet compare (admin/sheet.php) */
+.sync-item { border-top: 1px solid rgba(127,127,127,.25); padding: .6rem 0; }
+.sync-item__head { font-size: 1rem; }
+.sync-item__lines { margin: .3rem 0 0 1.8rem; padding: 0; list-style: none; }
+.sync-item__lines li { margin: .15rem 0; }
+.sync-item__note { margin: .3rem 0 0 1.8rem; }
+.sync-skip ul { margin: .5rem 0 0 1rem; }
+.sync-item__table { margin: .4rem 0 0 1.8rem; width: calc(100% - 1.8rem); table-layout: fixed; }
+.sync-item__table th:first-child { width: 22%; } .sync-item__table th:last-child { width: auto; }
+.sync-item__table td { vertical-align: top; overflow-wrap: anywhere; }
+.sync-menu { margin: .5rem 0 1rem; border-collapse: collapse; }
+.sync-menu th { text-align: left; padding: .4rem 1rem .4rem 0; white-space: nowrap; vertical-align: middle; }
+.sync-menu td { padding: .4rem .8rem .4rem 0; vertical-align: middle; }
+.sync-menu td.row form { display: inline-block; margin-right: .4rem; }
+/* changes waiting for the Google Sheet (inc/admin_ui.php) */
+.sheet-waiting { background: #fff2c8; color: #6b4e00; padding: .5rem 1rem; font-size: .9rem; }
+.sheet-waiting form { margin: 0; }
+/* Compare all rows (admin/sheet.php) */
+.rows-filter .chips { display: flex; flex-wrap: wrap; gap: .2rem .9rem; }
+.rowdiff th:nth-child(1) { width: 15%; } .rowdiff th:nth-child(2) { width: 11%; } .rowdiff th:nth-child(4) { width: 2.6rem; }
+.rowdiff textarea { box-sizing: border-box; width: 100%; min-height: 2.4em; font: inherit; resize: vertical; padding: .35rem .5rem; border-radius: 6px; }
+.rowdiff th, .rowdiff td { padding: .45rem .6rem; }
+.rowdiff td:last-child, .rowdiff th:last-child { padding-right: .9rem; }
+.sync-item__table.rowdiff { margin-right: 0; width: calc(100% - 1.8rem); box-sizing: border-box; }
+.rowdiff textarea.changed { outline: 2px solid #e0a100; outline-offset: 1px; background: rgba(224, 161, 0, .12); color: inherit; }
+.rowdiff__copy { text-align: center; vertical-align: middle !important; }
+.rowdiff__copy button { padding: .1rem .45rem; margin: .1rem 0; }
+

@@ -66,7 +66,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $title = $data['mods'][$index]['title'];
                 array_splice($data['mods'], $index, 1);
                 save_content('mods', $data, "Deleted mod #$id $title");
-                $_SESSION['admin_flash'] = "Deleted “{$title}”. A backup of the old mods.json was saved.";
+                $reuse = !empty($_POST['reuse_id']) && (int)$id > max(array_map(fn($m) => (int)$m['id'], $data['mods'] ?: [['id' => -1]]));
+                if ($reuse) release_highest_id('mods', $data['mods']); // the next new mod gets this id again
+                $_SESSION['admin_flash'] = "Deleted “{$title}”. A backup of the old mods.json was saved." . ($reuse ? " Its id #$id will be given to the next new mod." : '');
                 header('Location: mods.php'); exit;
             }
 
@@ -114,7 +116,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 if ($isNew) $data['mods'][] = $m; else $data['mods'][$index] = $m;
                 save_content('mods', $data, ($isNew ? 'Added' : 'Edited') . " mod #$id " . $m['title']);
                 $_SESSION['admin_flash'] = ($isNew ? 'Added' : 'Saved') . " “{$m['title']}”.";
-                header('Location: mods.php?id=' . urlencode($id)); exit;
+                $subBack = (int)($_POST['sub'] ?? 0); // a draft of a submission: keep the link back to it
+                header('Location: mods.php?id=' . urlencode($id) . ($subBack ? '&sub=' . $subBack : '')); exit;
             }
         } catch (Throwable $e) {
             $errors[] = $e->getMessage();
@@ -182,14 +185,30 @@ if (isset($_GET['game'])):
     $m = $editing;
     $newMod = $isNew || $m['id'] === null || !isset($mods[(string)$m['id']]); ?>
   <p><a href="mods.php">← All mods</a><?php if (!$newMod && empty($m['hidden'])): ?> · <a href="<?= h(mod_path($m)) ?>" target="_blank" rel="noopener">View on the site ↗</a><?php endif ?></p>
+<?php
+  // a draft of an open submission ("Edit before publishing" on the submission): say so, with the way back
+  $draftOf = null;
+  if (!$newMod) {
+      foreach (db()->query("SELECT id, data FROM submissions WHERE status = 'open' AND kind = 'mod'") as $sr) {
+          $sdx = json_decode((string)$sr['data'], true);
+          if ((string)($sdx['draft']['mod'] ?? '') === (string)$m['id']) { $draftOf = (int)$sr['id']; break; }
+      }
+  }
+  if ($draftOf): ?>
+  <p class="flash">Draft from <strong>submission #<?= $draftOf ?></strong>: change what you like, upload builds and save. It stays hidden until you accept the submission. <a href="./?view=submission&amp;id=<?= $draftOf ?>">Back to the submission to accept it →</a></p>
+<?php endif ?>
   <h2><?= $newMod ? 'New mod' : 'Edit mod #' . h((string)$m['id']) ?></h2>
   <form method="post" enctype="multipart/form-data" class="editor">
     <input type="hidden" name="csrf" value="<?= h($csrf) ?>">
     <input type="hidden" name="id" value="<?= $newMod ? '' : h((string)$m['id']) ?>">
     <input type="hidden" name="do" value="save">
+<?php if ($draftOf): ?>    <input type="hidden" name="sub" value="<?= (int)$draftOf ?>">
+<?php endif ?>
     <div class="panel">
       <div class="grid2">
         <label class="span2">Title <input name="title" required value="<?= h((string)$m['title']) ?>"></label>
+        <label>Visibility <select name="visibility"><?php foreach (GAME_VISIBILITY as $vk => $vl): ?><option value="<?= h($vk) ?>"<?= game_visibility($m) === $vk ? ' selected' : '' ?>><?= h($vl) ?></option><?php endforeach ?></select></label>
+        <p class="muted visibility-note">“Hidden, to check”: only here in the admin. “Archive only” keeps the mod in mods.json but never shows it on the site.</p>
         <label>For the game <span class="muted">the normal game it's a mod for<?php if (trim((string)$m['base']) !== ''): ?> · <a href="mods.php?game=<?= h(mod_base_slug((string)$m['base'])) ?>">its info</a> (price, where to get it)<?php endif ?></span>
           <input name="base" required list="bases" value="<?= h((string)$m['base']) ?>" placeholder="Minecraft"></label>
         <datalist id="bases"><?php foreach ($baseNames as $b): ?><option value="<?= h($b) ?>"><?php endforeach ?></datalist>
@@ -204,7 +223,6 @@ if (isset($_GET['game'])):
         <fieldset class="span2"><legend>Characters</legend>
           <div class="chips"><?php foreach (MOD_CHARACTERS as $c): ?><label class="chip"><input type="checkbox" name="characters[]" value="<?= h($c) ?>"<?= in_array($c, (array)($m['characters'] ?? []), true) ? ' checked' : '' ?>><span><?= h($c) ?></span></label><?php endforeach ?></div>
         </fieldset>
-        <label class="check"><input type="checkbox" name="hidden" value="1"<?= !empty($m['hidden']) ? ' checked' : '' ?>> Hidden <span class="muted">(only here in the admin)</span></label>
         <label class="span2">Short description <input name="shortDescription" maxlength="<?= GAME_SHORT_MAX ?>" value="<?= h(game_own_short_description($m)) ?>" placeholder="<?= h(game_short_description((string)$m['fullDescription'])) ?>">
           <span class="muted">One line for the cards. Empty: the first 50 characters of the description.</span></label>
         <label class="span2">Description <textarea name="fullDescription" rows="6"><?= h((string)$m['fullDescription']) ?></textarea></label>
@@ -338,6 +356,10 @@ if (isset($_GET['game'])):
     <form method="post" class="stack">
       <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= h((string)$m['id']) ?>"><input type="hidden" name="do" value="delete">
       <label class="check"><input type="checkbox" name="confirm" value="1" required> Yes, remove “<?= h((string)$m['title']) ?>” from mods.json</label>
+<?php if ((int)$m['id'] >= max(array_map(fn($x) => (int)$x['id'], $mods))): // only the newest mod's id can be given out again ?>
+      <label class="check"><input type="checkbox" name="reuse_id" value="1"> Give its id #<?= (int)$m['id'] ?> to the next new mod
+        <span class="muted">(only for a test or a mistake: reviews, likes, bookmarks, counts, links and pictures of #<?= (int)$m['id'] ?> would go to that mod)</span></label>
+<?php endif ?>
       <div><button class="danger">Delete mod</button></div>
     </form>
   </details>
