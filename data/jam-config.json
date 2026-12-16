@@ -1,11 +1,11 @@
 {
-  "state": "none",
+  "state": "upcoming",
   "lastJamUrl": "https://itch.io/jam/mlp-off-con-game-jam-rebirth",
   "lastJamLabel": "Off-con Game Jam: Rebirth",
-  "startDate": "2026-10-23T02:00",
-  "endDate": "2026-11-14T02:00",
-  "currentJamUrl": "https://itch.io/jam/mlp-off-con-game-jam-rebirth",
-  "currentJamLabel": "Off-con Game Jam: Rebirth",
+  "startDate": "2027-01-29T06:00",
+  "endDate": "2027-02-19T06:00",
+  "currentJamUrl": "https://itch.io/jam/mlp-marecon-game-jam-prim-and-proper",
+  "currentJamLabel": "/mlp/ marecon Game Jam: Prim and proper",
   "messages": {
     "none": "No jam running right now. Check back soon!",
     "upcoming": "Next jam starts in",
