@@ -522,6 +522,16 @@ function db(): PDO
             what TEXT NOT NULL,
             created_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS sheet_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at INTEGER NOT NULL,
+            dir TEXT NOT NULL,                  -- 'to' (site -> sheet) or 'from' (sheet -> site)
+            action TEXT NOT NULL DEFAULT '',
+            ok INTEGER NOT NULL DEFAULT 1,
+            who TEXT NOT NULL DEFAULT '',
+            what TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT ''
+        );
         CREATE TABLE IF NOT EXISTS rate_events (
             ip_hash TEXT NOT NULL,
             action TEXT NOT NULL,

@@ -54,6 +54,18 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 }
                 header('Location: games.php'); exit;
             }
+            if (($_POST['do'] ?? '') === 'sheet-discard' && !empty($_POST['sure'])) {
+                $n = sheet_queue_count();
+                $q0 = sheet_queue_load();
+                sheet_queue_save([]);
+                sheet_log('to', 'cancel', true, 'Cancelled ' . $n . ' waiting change' . ($n === 1 ? '' : 's') . ' (never sent): ' . sheet_log_summary(['action' => 'changes'] + $q0));
+                error_log('sheet queue: ' . $n . ' waiting changes cancelled by ' . admin_who());
+                $_SESSION['admin_flash'] = 'Cancelled ' . $n . ' waiting change' . ($n === 1 ? '' : 's') . ' for the Google Sheet. They won\'t be sent.';
+                $ref = (string)($_SERVER['HTTP_REFERER'] ?? '');
+                $path = (string)parse_url($ref, PHP_URL_PATH);
+                $qs = (string)parse_url($ref, PHP_URL_QUERY);
+                header('Location: ' . (preg_match('#^/admin/[a-z0-9_-]*(\.php)?$#', $path) ? $path . ($qs !== '' ? '?' . $qs : '') : 'games.php')); exit;
+            }
             if (($_POST['do'] ?? '') === 'sheet-retry') {
                 sheet_retry_queue(true);
                 $left = sheet_queue_count();
@@ -87,7 +99,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 array_splice($list, $index, 1);
                 save_content('games', $data, "Deleted game #$id $title");
                 // (not with the Google Sheet: there the sheet numbers the games)
-                $reuse = !empty($_POST['reuse_id']) && !sheet_sync_enabled() && (int)$id > max(array_map(fn($g) => (int)$g['id'], $list ?: [['id' => -1]]));
+                $reuse = !empty($_POST['reuse_id']) && !sheet_sync_configured() && (int)$id > max(array_map(fn($g) => (int)$g['id'], $list ?: [['id' => -1]]));
                 if ($reuse) release_highest_id('games', $list); // the next new game gets this id again
                 $_SESSION['admin_flash'] = "Deleted “{$title}”. A backup of the old games.json was saved." . ($reuse ? " Its id #$id will be given to the next new game." : '');
                 header('Location: games.php'); exit;
@@ -432,7 +444,7 @@ if ($editing):
     <form method="post" class="stack">
       <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= h((string)$g['id']) ?>"><input type="hidden" name="do" value="delete">
       <label class="check"><input type="checkbox" name="confirm" value="1" required> Yes, remove “<?= h($g['title']) ?>” from games.json</label>
-<?php if (!sheet_sync_enabled() && (int)$g['id'] >= max(array_map('intval', array_keys(all_games())))): // only the newest game's id can be given out again (with the sheet: the sheet numbers them) ?>
+<?php if (!sheet_sync_configured() && (int)$g['id'] >= max(array_map('intval', array_keys(all_games())))): // only the newest game's id can be given out again (with the sheet: the sheet numbers them) ?>
       <label class="check"><input type="checkbox" name="reuse_id" value="1"> Give its id #<?= (int)$g['id'] ?> to the next new game
         <span class="muted">(only for a test or a mistake: reviews, likes, bookmarks, counts, links and pictures of #<?= (int)$g['id'] ?> would go to that game)</span></label>
 <?php endif ?>

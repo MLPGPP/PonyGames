@@ -26,6 +26,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     if (!admin_csrf_ok()) {
         $errors[] = 'Your session expired, please try again.';
     } else {
+        if (in_array($_POST['do'] ?? '', ['sheet-off', 'sheet-on'], true)) {
+            // switch the link with the sheet off / on again
+            $turnOff = $_POST['do'] === 'sheet-off';
+            sheet_status_set(['off' => $turnOff ? ['by' => admin_who(), 'at' => time()] : null]);
+            sheet_log('to', $turnOff ? 'off' : 'on', true, $turnOff ? 'Link with the Google Sheet switched OFF' : 'Link with the Google Sheet switched ON again');
+            $_SESSION['admin_flash'] = $turnOff
+                ? 'The link with the Google Sheet is off. Nothing goes to the sheet, and edits in the sheet are refused (they get a note).'
+                : 'The link with the Google Sheet is on again.' . (sheet_queue_count() ? ' The waiting changes are sent within a few minutes (or press “Try now”).' : '');
+            header('Location: sheet.php'); exit;
+        }
         if (($_POST['do'] ?? '') === 'apply-rows') {
             // "Compare all rows": per difference what to do (with the copy of the sheet that was shown;
             // the sheet only writes a cell that still holds what was shown)
@@ -238,8 +248,25 @@ if ($errors) { echo '<div class="flash flash--error">'; foreach ($errors as $e) 
 ?>
   <p><a href="games.php">← Games</a></p>
   <h2>Google Sheet</h2>
+<?php if (sheet_sync_configured()): $off = sheet_sync_off(); ?>
+  <form method="post" class="sheet-switch <?= $off ? 'sheet-switch--off' : '' ?>">
+    <input type="hidden" name="csrf" value="<?= h($csrf) ?>">
+<?php if ($off): ?>
+    <p><strong>⏸ The link with the Google Sheet is OFF</strong> <span class="muted">since <?= h(date('M j, H:i', (int)($off['at'] ?? 0))) ?>, by <?= h((string)($off['by'] ?? '?')) ?></span></p>
+    <p class="muted">Nothing goes to the sheet and edits in the sheet are refused (the cell gets a note: edit the row again later to send it). New games get the site's own next id: after switching on, check “Games only on the site” so the sheet gets them too, with the same ids.</p>
+    <button class="primary" name="do" value="sheet-on">Switch the link on</button>
+<?php else: ?>
+    <p><strong>● The link with the Google Sheet is on</strong> <span class="muted">(new games and builds go both ways by themselves)</span></p>
+    <details><summary>Switch it off…</summary>
+      <p class="muted">For when something goes wrong in the sheet (rows moved, many edits at once). While off: nothing goes to the sheet, edits in the sheet are refused with a note, and new games on the site get the site's own next id (check them in the sheet afterwards). Nothing is lost on the site.</p>
+      <label class="check"><input type="checkbox" required> I'm sure</label>
+      <button class="danger" name="do" value="sheet-off">Switch the link off</button>
+    </details>
+<?php endif ?>
+  </form>
+<?php endif ?>
 <?php if (!sheet_sync_enabled()): ?>
-  <p class="muted">The Google Sheet is not connected: set SHEET_WEBHOOK_URL and SHEET_WEBHOOK_SECRET in the site's .env (see tools/google-sheet-sync.gs).</p>
+  <p class="muted"><?= sheet_sync_configured() ? 'Comparing needs the link: switch it on first.' : 'The Google Sheet is not connected: set SHEET_WEBHOOK_URL and SHEET_WEBHOOK_SECRET in the site\'s .env (see tools/google-sheet-sync.gs).' ?></p>
 <?php else: ?>
   <p class="muted">Compare the games on the site with the tab “source”. First you see what would change; nothing changes until you tick games and press the button below the list.</p>
   <p class="muted">Nothing of a game's info goes between the site and the sheet by itself any more: only new games and builds (both ways), and builds that are removed. Here you check the rest and choose.</p>

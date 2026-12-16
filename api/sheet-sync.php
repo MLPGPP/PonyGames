@@ -35,6 +35,25 @@ header('Cache-Control: no-store');
 
 function reply(array $data, int $code = 200): never
 {
+    // the log (Admin → Log): what came from the sheet and what the site did with it
+    if (function_exists('sheet_log') && is_array($GLOBALS['body'] ?? null)) { // only real requests (with a body), not visits
+        $body = $GLOBALS['body'];
+        $lines = $problems = [];
+        foreach ((array)($data['results'] ?? []) as $r) {
+            if (!is_array($r) || !empty($r['skipped'])) continue;
+            $gi = $GLOBALS['index'][(string)($r['id'] ?? '')] ?? null;
+            $label = '#' . ($r['id'] ?? '?') . ($gi !== null && ($body['tab'] ?? '') !== 'mods' ? ' ' . ($GLOBALS['games'][$gi]['title'] ?? '') : '');
+            if (!empty($r['error'])) $problems[] = $label . ' (rows ' . implode(', ', (array)($r['rows'] ?? [])) . '): ' . $r['error'];
+            elseif (!empty($r['new'])) $lines[] = $label . ' added (hidden)';
+            elseif (!empty($r['changed'])) $lines[] = $label . ': ' . implode(', ', (array)$r['changed']);
+            else $lines[] = $label . ': no change';
+        }
+        if (empty($data['ok'])) $problems[] = (string)($data['error'] ?? 'refused');
+        $sent = array_map(fn($g) => '#' . ($g['id'] ?? '?'), (array)($body['games'] ?? $body['mods'] ?? []));
+        sheet_log('from', ($body['tab'] ?? '') === 'mods' ? 'mods' : 'edit', !$problems,
+            ($lines ? implode('; ', $lines) : ($sent ? 'sent: ' . implode(', ', array_slice($sent, 0, 40)) : 'request')) . (isset($body['edited']) ? ' · columns: ' . implode(', ', (array)$body['edited']) : ''),
+            implode("\n", $problems), (string)($GLOBALS['who'] ?? ('Google Sheet' . (is_string($body['who'] ?? null) && $body['who'] !== '' ? ' (' . $body['who'] . ')' : ''))));
+    }
     http_response_code($code);
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
@@ -76,6 +95,10 @@ $body = json_decode((string)file_get_contents('php://input'), true);
 if (!is_array($body)) reply(['ok' => false, 'error' => 'not JSON'], 400);
 $sender = sheet_identity_email((string)($body['identity'] ?? ''));
 if (!is_string($sender)) reply(['ok' => false, 'error' => $sender['error']], 403);
+if ($off = sheet_sync_off()) {
+    reply(['ok' => false, 'error' => 'the link with the site is switched off (by ' . ($off['by'] ?? '?') . ' on ' . date('M j, H:i', (int)($off['at'] ?? 0))
+        . '). Nothing was saved on the site; it is sent again when you edit this row after the link is on again'], 503);
+}
 if (isset($body['nextId']) && is_numeric($body['nextId'])) sheet_status_set(['next_id' => (int)$body['nextId']]);
 sheet_retry_queue(); // the sheet is reachable now: send what was waiting (after this answer)
 
@@ -102,6 +125,7 @@ $data = load_content('games');
 $games = (array)($data['games'] ?? []);
 $index = [];
 foreach ($games as $i => $g) $index[(string)$g['id']] = $i;
+$maxSiteId = max($index ? max(array_map('intval', array_keys($index))) : -1, highest_id_ever('games')); // a new game from the sheet must be above this
 $vocab = src_vocab($games);
 $results = [];
 $what = [];
@@ -133,9 +157,30 @@ foreach (array_slice((array)($body['games'] ?? []), 0, 200) as $game) {
         if (!isset($index[$id])) {
             // not on the site yet: a new game (every name in the sheet is a game on the site)
             if (src_val($e, 'title') === '' || src_deleted_game($rows)) { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; } // (deleted on the site: stays deleted)
+            // safety: moved ids (a row inserted above) must not turn into new games
+            $newTitle = $low(src_val($e, 'title'));
+            foreach ($games as $other) {
+                if ($low((string)($other['title'] ?? '')) === $newTitle) {
+                    throw new RuntimeException('"' . src_val($e, 'title') . '" is already on the site as #' . $other['id'] . ', but has id ' . $id
+                        . ' here. Did the ids move (a row added above)? Not added; put the new row at the bottom');
+                }
+            }
+            if ((int)$id <= $maxSiteId) {
+                throw new RuntimeException('id ' . $id . ' is not new: the site already has games up to #' . $maxSiteId
+                    . ', and a new game gets the next number at the bottom. Did the ids move (a row added above)? Not added. If it is right,'
+                    . ' add it in the admin: Games → Compare with the sheet → Games only in the sheet');
+            }
             $g = src_new_game((int)$id, $rows, $vocab);
+            // its builds may not belong to a game on the site already (same rows under a moved id)
+            $taken ??= src_taken_builds($games);
+            foreach ((array)($g['downloads'] ?? []) as $d) {
+                if (preg_match('#(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $m) && isset($taken[$m[1]])) {
+                    throw new RuntimeException('build ' . $m[1] . ' already belongs to #' . $taken[$m[1]] . ' on the site, so this is not a new game. Did the ids move? Not added');
+                }
+            }
             $games[] = $g;
             $index[$id] = count($games) - 1;
+            $taken = src_taken_builds($games);
             $what[] = 'added #' . $g['id'] . ' ' . $g['title'];
             $results[] = ['id' => $id, 'rows' => $rowNos, 'new' => true, 'page' => site_url() . game_path($g)];
             continue;
@@ -149,10 +194,18 @@ foreach (array_slice((array)($body['games'] ?? []), 0, 200) as $game) {
         }
         // only the builds (new ones, broken ones): the rest of the game's info is not synced by itself
         // any more (Admin → Games → Compare with the sheet: check and choose per row)
-        [$g, $changed] = src_sync_builds($site, $rows);
+        [$g, $changed, $clash] = src_sync_builds($site, $rows, $taken ??= src_taken_builds($games));
         if ($changed) {
             $games[$index[$id]] = $g;
             $what[] = '#' . $g['id'] . ' ' . $g['title'] . ' (' . implode(', ', $changed) . ')';
+            $taken = src_taken_builds($games);
+        }
+        if ($clash) {
+            $parts = [];
+            foreach ($clash as $b => $other) $parts[] = 'build ' . $b . ' already belongs to #' . $other . ' ' . ($games[$index[(string)$other]]['title'] ?? '');
+            $results[] = ['id' => $id, 'rows' => $rowNos, 'changed' => $changed,
+                'error' => 'not added: ' . implode('; ', $parts) . '. A build belongs to one game: check the archive build id' . ($changed ? ' (the other builds were saved)' : '')];
+            continue;
         }
         $results[] = ['id' => $id, 'rows' => $rowNos, 'changed' => $changed];
     } catch (Throwable $ex) {

@@ -16,6 +16,11 @@
  * way round, a download row taken out of a game on the site (not "Remove
  * build") deletes its row here (the game's last row stays, with its build
  * cells emptied), and so does a test build deleted for good.
+ * Edits wait until nobody edited that game for SEND_AFTER_MINUTES (3)
+ * minutes, so a row can be filled in first; then the game's rows as they are
+ * at that moment go to the site (sendWaitingEdits, every minute; "Run"
+ * sendWaitingEditsNow to send them at once). After updating this script, run
+ * installEditTrigger once more (it adds the every-minute trigger).
  * When the site can't take an edit, the cell gets a note starting with
  * "Pony Games:" that says why.
  *
@@ -128,6 +133,9 @@ const SHARED_COLUMNS = ['age restriction', 'screenshots', 'screenshots id', 'com
 const FILL_COLUMNS = SHARED_COLUMNS.concat(['engine', 'playtime', 'creator(s) \\ publisher', 'short description or pitch']);
 const DATE_COLUMNS = ['release date', 'added to the sheet'];
 const NOTE_PREFIX = 'Pony Games: ';
+// edits in "source" wait this long without new edits to that game before they go to the site,
+// so a row can be filled in (and new rows get their id formula) first. Checked every minute.
+const SEND_AFTER_MINUTES = 3;
 // the type a game's rows get when the game is deleted on the site (its rows stay, so the ids don't move)
 const DELETED_TYPE = 'Deleted from site';
 // the full copy of the site's list (rewritten every time; not "source"), and the pony mods
@@ -502,14 +510,32 @@ function exportGames_() {
 
 /* ---------- sheet -> site ---------- */
 
-/** Run this once (pick it at the top, click Run): from then on every edit in "source" goes to the site. */
+/**
+ * Run this once (pick it at the top, click Run), and again after updating this script:
+ * from then on edits in "source" go to the site, SEND_AFTER_MINUTES after the last edit of that game.
+ */
 function installEditTrigger() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'onSheetEdit') ScriptApp.deleteTrigger(t);
+    const f = t.getHandlerFunction();
+    if (f === 'onSheetEdit' || f === 'sendWaitingEdits') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('onSheetEdit').forSpreadsheet(ss).onEdit().create();
-  ss.toast('Edits in the "' + SOURCE_TAB + '" tab now go to ' + SITE_URL + '.', 'Pony Games', 8);
+  ScriptApp.newTrigger('sendWaitingEdits').timeBased().everyMinutes(1).create();
+  ss.toast('Edits in the "' + SOURCE_TAB + '" tab now go to ' + SITE_URL + ', ' + SEND_AFTER_MINUTES + ' minutes after the last edit of a game.', 'Pony Games', 8);
+}
+
+/** Pick this at the top and click Run to throw away the edits that wait to go to the site (they are never sent). */
+function cancelWaitingEdits() {
+  const props = PropertiesService.getDocumentProperties();
+  const keys = Object.keys(props.getProperties()).filter(function (k) { return k.indexOf('wait:') === 0; });
+  keys.forEach(function (k) { props.deleteProperty(k); });
+  SpreadsheetApp.getActiveSpreadsheet().toast('Cancelled ' + keys.length + ' waiting edit(s): they won\'t go to the site.', 'Pony Games', 8);
+}
+
+/** Pick this at the top and click Run to send the waiting edits right away (without waiting). */
+function sendWaitingEditsNow() {
+  sendWaitingEdits(true);
 }
 
 /** The installed edit trigger: sends every game with an edited row to the site. */
@@ -564,85 +590,162 @@ function onSheetEdit(e) {
   for (let row = first; row <= last; row++) { const id = cellText_(all[row - 1][idCol], tz).trim(); if (id !== '') touched[id] = true; }
   fillEmptyCells_(sheet, names, all, null, idCol, Object.keys(touched), tz);
   if (!edited.length) return; // only a column the site doesn't use (copied to the other rows above)
-  const keep = [];
-  names.forEach(function (n, c) { if (SYNC_COLUMNS.indexOf(n) !== -1) keep.push(c); });
-  const rowValues = function (r) {
-    const out = {};
-    keep.forEach(function (c) { out[names[c]] = cellText_(all[r][c], tz); });
-    return out;
-  };
-  const idOf = function (r) { return cellText_(all[r][idCol], tz).trim(); };
-  // the games of the edited rows, with all their rows
-  const games = {};
-  const order = [];
-  const nameCol = nameColNo - 1;
-  for (let row = first; row <= last; row++) {
-    const id = idOf(row - 1);
-    const key = id === '' ? 'row' + row : id;
-    if (!games[key]) { games[key] = { id: id, rows: [] }; order.push(key); }
-    const line = { row: row, edited: true, values: rowValues(row - 1) };
-    if (renamedFrom !== null) line.oldName = renamedFrom;
-    games[key].rows.push(line);
-  }
-  for (let r = FIRST_ROW - 1; r < lastRow; r++) {
-    const id = idOf(r);
-    if (id === '' || !games[id] || (r + 1 >= first && r + 1 <= last)) continue;
-    games[id].rows.push({ row: r + 1, edited: false, values: rowValues(r) });
-  }
 
-  let who = '';
-  try { who = (e.user && e.user.getEmail()) || Session.getActiveUser().getEmail() || ''; } catch (err) { /* not shared */ }
-  const headers = {};
-  if (setting_('SITE_LOGIN')) headers.Authorization = 'Basic ' + Utilities.base64Encode(setting_('SITE_LOGIN'));
-  let res;
+  // not sent right away: it waits until nobody edited this game for SEND_AFTER_MINUTES
+  // (sendWaitingEdits, every minute). Waiting per name, not per id or row: inserting rows
+  // moves rows and ids, a name stays the name.
+  const nameCol = nameColNo - 1;
+  const props = PropertiesService.getDocumentProperties();
+  const lock = LockService.getDocumentLock();
+  lock.waitLock(20000);
   try {
-    const answer = UrlFetchApp.fetch(SITE_URL + '/api/sheet-sync.php', {
-      method: 'post', contentType: 'application/json', headers: headers, muteHttpExceptions: true,
-      payload: JSON.stringify({
-        identity: identity_(), who: who, nextId: nextId_(), edited: edited,
-        games: order.map(function (k) { return games[k]; }),
-      }),
-    });
-    const text = answer.getContentText();
-    try {
-      res = JSON.parse(text);
-    } catch (err) {
-      // not the site's answer: a login, a Cloudflare check, a missing file, a PHP error…
-      const title = (/<title>([^<]*)<\/title>/i.exec(text) || [])[1] || text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
-      const code = answer.getResponseCode();
-      const hint = code === 401 ? ' (the site wants a login: Script properties -> SITE_LOGIN)'
-        : code === 403 ? ' (blocked; Cloudflare? allow /api/sheet-sync.php)'
-        : code === 404 ? ' (is api/sheet-sync.php uploaded, and SITE_URL right?)'
-        : code >= 500 ? ' (an error on the server: see its PHP error log)' : '';
-      res = { ok: false, error: 'the site answered HTTP ' + code + hint + ': ' + title };
+    const byName = {};
+    for (let row = first; row <= last; row++) {
+      const name = cellText_(all[row - 1][nameCol], tz).trim();
+      const key = 'wait:' + (name === '' ? '#row' + row : name.toLowerCase());
+      if (!byName[key]) byName[key] = { name: name, rows: [] };
+      byName[key].rows.push(row);
     }
-  } catch (err) {
-    res = { ok: false, error: 'the site could not be reached (' + err + ')' };
-  }
-  // notes on the edited cells: why the site didn't take it, or cleared when it did
-  const note = function (row, text) {
-    const cells = sheet.getRange(row, e.range.getColumn(), 1, e.range.getNumColumns());
-    const notes = cells.getNotes()[0];
-    cells.setNotes([notes.map(function (n) {
-      if (text) return NOTE_PREFIX + text;
-      return String(n).indexOf(NOTE_PREFIX) === 0 ? '' : n; // someone else's note stays
-    })]);
-  };
-  if (!res || !res.ok) {
-    for (let row = first; row <= last; row++) note(row, 'not saved on the site: ' + ((res && res.error) || 'unknown error'));
-    SpreadsheetApp.getActiveSpreadsheet().toast((res && res.error) || 'unknown error', 'Pony Games: not saved', 10);
-    return;
-  }
-  const added = [];
-  (res.results || []).forEach(function (r) {
-    (r.rows || []).forEach(function (row) {
-      if (r.error) note(row, 'not saved on the site: ' + r.error);
-      else if (!r.skipped) note(row, '');
+    Object.keys(byName).forEach(function (key) {
+      let w = {};
+      try { w = JSON.parse(props.getProperty(key) || '{}'); } catch (err) { w = {}; }
+      w.name = byName[key].name;
+      w.rows = (w.rows || []).concat(byName[key].rows).filter(function (r, i, a) { return a.indexOf(r) === i; }).slice(-300);
+      w.edited = (w.edited || []).concat(edited).filter(function (c, i, a) { return a.indexOf(c) === i; });
+      w.col = Math.min(w.col || e.range.getColumn(), e.range.getColumn());
+      w.lastCol = Math.max(w.lastCol || 0, e.range.getLastColumn());
+      if (renamedFrom !== null) w.oldName = renamedFrom;
+      try { if (e.user && e.user.getEmail()) w.who = e.user.getEmail(); } catch (err) { /* not shared */ }
+      w.at = Date.now();
+      props.setProperty(key, JSON.stringify(w));
     });
-    if (r.new) added.push('#' + r.id);
-    if (r.error) SpreadsheetApp.getActiveSpreadsheet().toast(r.error, 'Pony Games: not saved', 10);
-  });
-  if (added.length) SpreadsheetApp.getActiveSpreadsheet().toast('Added to the site: ' + added.join(', '), 'Pony Games', 6);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Every minute (installEditTrigger): the games in "source" nobody edited for
+ * SEND_AFTER_MINUTES go to the site, with all their rows as they are now.
+ * $now true: everything waiting, right away.
+ */
+function sendWaitingEdits(now) {
+  now = now === true;
+  const props = PropertiesService.getDocumentProperties();
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(1000)) return; // still busy with the previous minute
+  try {
+    const waiting = props.getProperties();
+    const due = Object.keys(waiting).filter(function (k) {
+      if (k.indexOf('wait:') !== 0) return false;
+      let w;
+      try { w = JSON.parse(waiting[k]); } catch (err) { props.deleteProperty(k); return false; }
+      return now || Date.now() - (w.at || 0) >= SEND_AFTER_MINUTES * 60000;
+    });
+    if (!due.length) return;
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss.getSheetByName(SOURCE_TAB);
+    if (!sheet) return;
+    const names = columnNames_(sheet);
+    const idCol = names.indexOf('id');
+    const nameCol = names.indexOf("name's");
+    if (idCol === -1 || nameCol === -1) return;
+    const tz = ss.getSpreadsheetTimeZone();
+    const lastRow = sheet.getLastRow();
+    const all = sheet.getRange(1, 1, lastRow, names.length).getValues();
+    const keep = [];
+    names.forEach(function (n, c) { if (SYNC_COLUMNS.indexOf(n) !== -1) keep.push(c); });
+    const rowValues = function (r) {
+      const out = {};
+      keep.forEach(function (c) { out[names[c]] = cellText_(all[r][c], tz); });
+      return out;
+    };
+    const idOf = function (r) { return cellText_(all[r][idCol], tz).trim(); };
+    const nameOf = function (r) { return cellText_(all[r][nameCol], tz).trim().toLowerCase(); };
+
+    // per waiting name: its rows now (rows and ids may have moved since the edit)
+    const games = {};
+    const order = [];
+    const notes = []; // [row, col, lastCol] of the edited cells, for the notes
+    let edited = [];
+    let who = '';
+    due.forEach(function (k) {
+      const w = JSON.parse(waiting[k]);
+      props.deleteProperty(k);
+      const name = String(w.name || '').trim().toLowerCase();
+      if (name === '') return; // a row without a name: nothing for the site
+      const rows = [];
+      for (let r = FIRST_ROW - 1; r < lastRow; r++) if (nameOf(r) === name) rows.push(r + 1);
+      if (!rows.length) return; // renamed or deleted meanwhile (the new name has its own entry)
+      // the edited rows that still hold this name; else (rows moved) all its rows
+      let editedRows = (w.rows || []).filter(function (r) { return rows.indexOf(r) !== -1; });
+      if (!editedRows.length) editedRows = rows;
+      const id = idOf(rows[0] - 1);
+      const key = id === '' ? 'name:' + name : id;
+      if (!games[key]) { games[key] = { id: id, rows: [] }; order.push(key); }
+      rows.forEach(function (row) {
+        const line = { row: row, edited: editedRows.indexOf(row) !== -1, values: rowValues(row - 1) };
+        if (line.edited && w.oldName) line.oldName = w.oldName;
+        games[key].rows.push(line);
+        if (line.edited) notes.push([row, w.col || 1, w.lastCol || w.col || 1]);
+      });
+      edited = edited.concat(w.edited || []);
+      if (w.who) who = w.who;
+    });
+    if (!order.length) return;
+    edited = edited.filter(function (c, i, a) { return a.indexOf(c) === i; });
+
+    const headers = {};
+    if (setting_('SITE_LOGIN')) headers.Authorization = 'Basic ' + Utilities.base64Encode(setting_('SITE_LOGIN'));
+    let res;
+    try {
+      const answer = UrlFetchApp.fetch(SITE_URL + '/api/sheet-sync.php', {
+        method: 'post', contentType: 'application/json', headers: headers, muteHttpExceptions: true,
+        payload: JSON.stringify({
+          identity: identity_(), who: who, nextId: nextId_(), edited: edited,
+          games: order.map(function (k) { return games[k]; }),
+        }),
+      });
+      const text = answer.getContentText();
+      try {
+        res = JSON.parse(text);
+      } catch (err) {
+        // not the site's answer: a login, a Cloudflare check, a missing file, a PHP error…
+        const title = (/<title>([^<]*)<\/title>/i.exec(text) || [])[1] || text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+        const code = answer.getResponseCode();
+        const hint = code === 401 ? ' (the site wants a login: Script properties -> SITE_LOGIN)'
+          : code === 403 ? ' (blocked; Cloudflare? allow /api/sheet-sync.php)'
+          : code === 404 ? ' (is api/sheet-sync.php uploaded, and SITE_URL right?)'
+          : code >= 500 ? ' (an error on the server: see its PHP error log)' : '';
+        res = { ok: false, error: 'the site answered HTTP ' + code + hint + ': ' + title };
+      }
+    } catch (err) {
+      res = { ok: false, error: 'the site could not be reached (' + err + ')' };
+    }
+    // notes on the edited cells: why the site didn't take it, or cleared when it did
+    const note = function (row, text) {
+      notes.filter(function (n) { return n[0] === row; }).forEach(function (n) {
+        const cells = sheet.getRange(row, n[1], 1, n[2] - n[1] + 1);
+        const old = cells.getNotes()[0];
+        cells.setNotes([old.map(function (x) {
+          if (text) return NOTE_PREFIX + text;
+          return String(x).indexOf(NOTE_PREFIX) === 0 ? '' : x; // someone else's note stays
+        })]);
+      });
+    };
+    if (!res || !res.ok) {
+      notes.forEach(function (n) { note(n[0], 'not saved on the site: ' + ((res && res.error) || 'unknown error')); });
+      return;
+    }
+    (res.results || []).forEach(function (r) {
+      (r.rows || []).forEach(function (row) {
+        if (r.error) note(row, 'not saved on the site: ' + r.error);
+        else note(row, ''); // saved, or nothing to save: an old note goes
+      });
+    });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**
