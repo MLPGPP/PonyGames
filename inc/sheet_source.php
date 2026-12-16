@@ -315,8 +315,11 @@ function src_apply(array $g, array $rows, array $e, array $edited, array $vocab)
  * description and the rest are checked and chosen in Admin → Compare with the
  * sheet. Returns [game, changed fields].
  */
-function src_sync_builds(array $g, array $rows): array
+function src_sync_builds(array $g, array $rows, array $taken = []): array
 {
+    // $taken: archive build id => id of the game on the site that has it (a build belongs to one game:
+    // a build id in a row of another game means rows or ids got mixed up, so it isn't added)
+    $clash = [];
     $before = $g;
     $fromSheet = src_downloads($rows, []);
     $sheetUrls = array_map(fn($d) => (string)$d['url'], $fromSheet);
@@ -339,6 +342,8 @@ function src_sync_builds(array $g, array $rows): array
     $plats = array_values((array)($g['platforms'] ?? []));
     foreach ($fromSheet as $d) {
         if (in_array((string)$d['url'], $have, true) || in_array($idOf((string)$d['url']), $trash, true)) continue;
+        $bid = $idOf((string)$d['url']);
+        if ($bid !== '' && isset($taken[$bid]) && (string)$taken[$bid] !== (string)$g['id']) { $clash[$bid] = $taken[$bid]; continue; }
         $downloads[] = $d;
         if ($d['label'] !== 'Download' && !in_array($d['label'], $plats, true)) $plats[] = $d['label'];
     }
@@ -346,7 +351,20 @@ function src_sync_builds(array $g, array $rows): array
     $g['platforms'] = $plats;
     $changed = [];
     foreach (['downloads', 'platforms'] as $k) if (($before[$k] ?? null) !== ($g[$k] ?? null)) $changed[] = $k;
-    return [$g, $changed];
+    return [$g, $changed, $clash];
+}
+
+/** Archive build id => id of the game on the site that has it (in its downloads or its trash). */
+function src_taken_builds(array $games): array
+{
+    $taken = [];
+    foreach ($games as $g) {
+        foreach ((array)($g['downloads'] ?? []) as $d) {
+            if (preg_match('#(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $m)) $taken[$m[1]] ??= $g['id'];
+        }
+        foreach ((array)($g['removedBuilds'] ?? []) as $r) if (preg_match('/^\d+$/', (string)($r['build'] ?? ''))) $taken[(string)$r['build']] ??= $g['id'];
+    }
+    return $taken;
 }
 
 /** An empty game */

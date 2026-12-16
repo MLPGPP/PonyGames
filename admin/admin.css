@@ -778,3 +778,16 @@ tr.mod-build--problem td { background: rgba(224, 161, 0, .10); }
 .rowdiff__copy { text-align: center; vertical-align: middle !important; }
 .rowdiff__copy button { padding: .1rem .45rem; margin: .1rem 0; }
 
+
+/* Log (admin/log.php) */
+table.log td { vertical-align: top; }
+table.log .nowrap { white-space: nowrap; }
+table.log .log__day th { background: transparent; text-align: left; padding-top: 1.1rem; font-size: .85rem; }
+table.log tr.log--problem td { background: rgba(214, 60, 40, .07); }
+.log__detail { margin-top: .3rem; font-size: .85rem; color: #a3271a; white-space: normal; }
+
+/* Google Sheet link on / off (admin/sheet.php) */
+.sheet-switch { padding: .7rem 1rem; border-radius: 10px; background: rgba(40, 160, 90, .08); margin: 0 0 1rem; }
+.sheet-switch p { margin: .2rem 0; }
+.sheet-switch--off { background: rgba(224, 161, 0, .14); }
+.sheet-switch details { margin-top: .3rem; }

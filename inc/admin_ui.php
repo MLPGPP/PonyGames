@@ -107,7 +107,7 @@ function admin_head(string $title): void
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<meta name="robots" content="noindex, nofollow"><title>' . h($title) . ' | Pony Games admin</title>'
         . '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Silkscreen&amp;display=swap">'
-        . '<link rel="stylesheet" href="admin.css?v=51"></head><body>';
+        . '<link rel="stylesheet" href="admin.css?v=53"></head><body>';
 }
 
 /** The menu at the top of every admin page. $counts: reports, submissions. */
@@ -145,16 +145,30 @@ function admin_nav(string $active, array $counts = []): void
         . $item('stats.php', 'Stats', ['stats'])
         . $item('mail.php', 'Email', ['mail'])
         . $item('archive.php', 'Archive', ['archive'])
+        . $item('log.php', 'Log', ['log'])
         . '</nav><div class="header__me"><span class="who">' . $me . '</span>'
         . '<form method="post" action="./"><input type="hidden" name="csrf" value="' . h($_SESSION['csrf'] ?? '') . '"><input type="hidden" name="do" value="logout"><button class="logout">Log out</button></form></div></header>';
     // changes that couldn't reach the Google Sheet: tried again in the background, and shown here
+    if (function_exists('sheet_sync_off') && sheet_sync_configured() && ($off = sheet_sync_off())) {
+        echo '<div class="sheet-waiting">⏸ The link with the Google Sheet is off (since ' . h(date('M j, H:i', (int)($off['at'] ?? 0))) . ', by ' . h((string)($off['by'] ?? '?'))
+            . '): nothing goes to the sheet or comes from it. <a href="sheet.php">Switch it on</a></div>';
+    }
     if (function_exists('sheet_queue_count') && ($waiting = sheet_queue_count()) > 0) {
         sheet_retry_queue();
         $q = sheet_queue_load();
         echo '<div class="sheet-waiting"><form method="post" action="games.php"><input type="hidden" name="csrf" value="' . h($_SESSION['csrf'] ?? '') . '"><input type="hidden" name="do" value="sheet-retry">'
             . '⚠ ' . $waiting . ' change' . ($waiting === 1 ? '' : 's') . ' for the Google Sheet are waiting since ' . h(date('M j, H:i', (int)($q['since'] ?? time())))
             . ': the sheet could not be reached (' . h((string)($q['last_error'] ?? '')) . '). They are sent again by themselves every few minutes. '
-            . '<button class="small">Try now</button></form></div>';
+            . '<button class="small" formnovalidate>Try now</button> '
+            . '<details class="sheet-waiting__more"><summary>What is waiting / cancel</summary><p>'
+            . ($q['adds'] ?? [] ? 'New games: #' . h(implode(', #', array_map(fn($a) => (string)($a['id'] ?? '?'), (array)$q['adds']))) . '. ' : '')
+            . ($q['changes'] ?? [] ? 'Changes to games: #' . h(implode(', #', array_unique(array_map(fn($c) => (string)($c['id'] ?? '?'), (array)$q['changes'])))) . '. ' : '')
+            . ($q['deletes'] ?? [] ? 'Deleted games: #' . h(implode(', #', array_map(fn($d) => (string)(is_array($d) ? ($d['id'] ?? '?') : $d), (array)$q['deletes']))) . '. ' : '')
+            . '</p><p>Cancel: these changes are thrown away and never go to the sheet (the site keeps them). Games that then miss in the sheet: '
+            . 'Games → Compare with the sheet → “Games only on the site”.</p>'
+            . '<label class="check"><input type="checkbox" name="sure" value="1" required> I\'m sure</label> '
+            . '<button class="small danger" name="do" value="sheet-discard">Cancel the waiting changes</button></details>'
+            . '</form></div>';
     }
 }
 

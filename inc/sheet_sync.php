@@ -32,7 +32,24 @@ const SHEET_HEADER = [
 
 function sheet_sync_enabled(): bool
 {
+    return sheet_sync_configured() && !sheet_sync_off();
+}
+
+/** The sheet's address and password are in .env (it may still be switched off in the admin) */
+function sheet_sync_configured(): bool
+{
     return env('SHEET_WEBHOOK_URL') !== '' && env('SHEET_WEBHOOK_SECRET') !== '';
+}
+
+/**
+ * Switched off in Admin → Games → Compare with the sheet: then the site works as if there
+ * is no sheet. Nothing goes to the sheet, edits from the sheet are refused (a note in the cell),
+ * and new games get the site's own next id. ['by' => …, 'at' => …] when off, else null.
+ */
+function sheet_sync_off(): ?array
+{
+    $off = (sheet_sync_status() ?? [])['off'] ?? null;
+    return is_array($off) ? $off : null;
 }
 
 /** The tab with the full copy, or '' when that copy is off */
@@ -43,7 +60,59 @@ function sheet_copy_tab(): string
 }
 
 /** POSTs to the sheet's script; returns its answer or throws. */
+/**
+ * Log of what went to and came from the Google Sheet (Admin → Log). Kept: the newest 3000.
+ */
+function sheet_log(string $dir, string $action, bool $ok, string $what, string $detail = '', string $who = ''): void
+{
+    try {
+        if ($who === '' && function_exists('admin_who') && session_status() === PHP_SESSION_ACTIVE && !empty($_SESSION['admin_user'])) $who = admin_who();
+        db()->prepare('INSERT INTO sheet_log (created_at, dir, action, ok, who, what, detail) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            ->execute([time(), $dir, $action, $ok ? 1 : 0, mb_substr($who, 0, 120), mb_substr($what, 0, 1000), mb_substr($detail, 0, 4000)]);
+        if (random_int(1, 50) === 1) db()->exec('DELETE FROM sheet_log WHERE id <= (SELECT MAX(id) - 3000 FROM sheet_log)');
+    } catch (Throwable $e) {
+        error_log('sheet log: ' . $e->getMessage());
+    }
+}
+
+/** A short line for the log: what a request to the script changes */
+function sheet_log_summary(array $p): string
+{
+    $ids = fn($list) => implode(', ', array_slice(array_unique(array_map(fn($x) => '#' . (is_array($x) ? ($x['id'] ?? '?') . (isset($x['title']) && $x['title'] !== '' ? ' ' . $x['title'] : '') : $x), (array)$list)), 0, 40));
+    switch ($p['action'] ?? '') {
+        case 'changes':
+            $parts = [];
+            if ($p['adds'] ?? []) $parts[] = count($p['adds']) . ' new: ' . $ids($p['adds']);
+            if ($p['changes'] ?? []) $parts[] = count($p['changes']) . ' changed: ' . $ids($p['changes']);
+            if ($p['deletes'] ?? []) $parts[] = count($p['deletes']) . ' deleted: ' . $ids($p['deletes']);
+            return $parts ? implode(' · ', $parts) : 'nothing';
+        case 'setCells':
+            $cells = (array)($p['cells'] ?? []);
+            return count($cells) . ' cell' . (count($cells) === 1 ? '' : 's') . ': ' . implode(', ', array_slice(array_map(fn($c) => (isset($c['id']) ? '#' . $c['id'] . ' ' : '') . 'row ' . ($c['row'] ?? '?') . ' ' . ($c['column'] ?? $c['col'] ?? '') . (isset($c['value']) ? ' → “' . mb_substr(str_replace("\n", ' ', (string)$c['value']), 0, 60) . '”' : ''), $cells), 0, 30));
+        default:
+            return (string)($p['action'] ?? '?');
+    }
+}
+
 function sheet_post(array $payload, int $timeout = 60): array
+{
+    // reading (export, nextId) isn't logged; everything that writes is
+    $logged = !in_array($payload['action'] ?? '', ['export', 'nextId', 'ping'], true);
+    try {
+        $res = sheet_post_raw($payload, $timeout);
+    } catch (Throwable $e) {
+        if ($logged) sheet_log('to', (string)($payload['action'] ?? ''), false, sheet_log_summary($payload), $e->getMessage());
+        throw $e;
+    }
+    if ($logged) {
+        $problems = [];
+        foreach ((array)($res['results'] ?? []) as $r) if (is_array($r) && !empty($r['error'])) $problems[] = '#' . ($r['id'] ?? $r['row'] ?? '?') . ': ' . $r['error'];
+        sheet_log('to', (string)($payload['action'] ?? ''), !$problems, sheet_log_summary($payload), implode("\n", $problems));
+    }
+    return $res;
+}
+
+function sheet_post_raw(array $payload, int $timeout = 60): array
 {
     if (!function_exists('curl_init')) throw new RuntimeException('PHP has no curl');
     $body = json_encode(['secret' => env('SHEET_WEBHOOK_SECRET')] + $payload,
