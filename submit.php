@@ -6,6 +6,7 @@
 
 declare(strict_types=1);
 require __DIR__ . '/inc/submissions.php';
+require_once __DIR__ . '/inc/submit_builds.php'; // game files with a submission
 require __DIR__ . '/inc/layout.php';
 
 $me = current_user();
@@ -426,8 +427,9 @@ render_page_start(
         <p class="submit-card__text">Where can people play, download or follow the game? <span data-links-required>At least one link, please.</span></p>
         <div class="link-rows" id="link-rows"></div>
         <button type="button" class="btn btn--ghost link-rows__add" id="add-link">＋ Add a link</button>
+        <datalist id="link-platforms"><?php foreach (SUBMIT_LINK_PLATFORMS as $pl): ?><option value="<?= h($pl) ?>"><?php endforeach ?></datalist>
         <template id="link-row">
-          <div class="link-row">
+          <div class="link-row link-row--version">
             <label class="post-form__field link-row__type"><span class="visually-hidden">Kind of link</span>
               <select name="link_type[]">
 <?php foreach (SUBMIT_LINK_TYPES as $val => $label): ?>
@@ -436,12 +438,58 @@ render_page_start(
               </select></label>
             <label class="post-form__field link-row__url"><span class="visually-hidden">Web address</span>
               <input type="url" name="link_url[]" maxlength="500" placeholder="https://…" autocomplete="off"></label>
-            <label class="post-form__field link-row__label"><span class="visually-hidden">Label</span>
-              <input name="link_label[]" maxlength="40" placeholder="Label, e.g. Windows v1.2" autocomplete="off"></label>
+            <label class="post-form__field link-row__label"><span class="visually-hidden">Platform or label</span>
+              <input name="link_label[]" maxlength="40" placeholder="Platform, e.g. Windows" list="link-platforms" autocomplete="off" title="Pick a platform from the list, or type your own label"></label>
+            <label class="post-form__field link-row__version"><span class="visually-hidden">Version</span>
+              <input name="link_version[]" maxlength="30" placeholder="Version, e.g. 1.2" autocomplete="off"></label>
             <button type="button" class="link-row__remove" aria-label="Remove this link" title="Remove">×</button>
+            <details class="link-row__more" data-link-more>
+              <summary>About this version <span class="field-hint">optional</span><span class="link-row__more-sum" data-link-more-sum></span></summary>
+              <div class="link-row__more-fields">
+                <label class="post-form__field"><span class="post-form__label">Status</span>
+                  <select name="link_status[]"><option value="">—</option><?php foreach (VERSION_STATUSES as $k => $l): ?><option value="<?= h($k) ?>"><?= h($l) ?></option><?php endforeach ?></select></label>
+                <label class="post-form__field"><span class="post-form__label">Release date</span>
+                  <input name="link_released[]" maxlength="10" placeholder="2019-05-01" pattern="\d{4}(-\d{2}(-\d{2})?)?" title="A year (2019), a month (2019-05) or a day (2019-05-01)" autocomplete="off"></label>
+                <label class="post-form__field"><span class="post-form__label">Age restriction</span>
+                  <select name="link_age[]"><option value="">—</option><?php foreach (VERSION_AGES as $a): ?><option><?= h($a) ?></option><?php endforeach ?></select></label>
+                <label class="post-form__field link-row__more-wide"><span class="post-form__label">Creator(s) / publisher</span>
+                  <input name="link_author[]" maxlength="300" placeholder="Who made this version, comma between names" autocomplete="off"></label>
+              </div>
+            </details>
           </div>
         </template>
       </section>
+
+<?php if (in_array($mode, ['new', 'fix'], true) && submit_builds_enabled()): ?>
+      <section class="submit-card" id="builds-card">
+        <h2 class="submit-card__title">Game files <span class="field-hint">optional</span></h2>
+        <p class="submit-card__text">Got the game's files (a .zip, .exe, .apk, .swf…)? Send them here and we keep them safe in the
+          <a href="https://games.mare.by" target="_blank" rel="noopener">pony game archive</a>. They go to a waiting folder first:
+          only when a moderator accepts your submission do they get an archive number and a download on the site.
+          At most <?= SUBMIT_BUILD_MAX_FILES ?> files, <?= h((string)round(submit_build_max_bytes() / 1073741824, 1)) ?> GB each.</p>
+<?php if (!$me): ?>
+        <p class="submit-card__text"><a href="/login?next=<?= h(rawurlencode($_SERVER['REQUEST_URI'] ?? '/submit')) ?>">Log in</a> to send files (or share a download link above).</p>
+<?php elseif (!user_verified($me)): ?>
+        <p class="submit-card__text">Confirm your email address first, then you can send files here.</p>
+<?php else: ?>
+        <div class="build-rows" id="build-rows" data-max="<?= SUBMIT_BUILD_MAX_FILES ?>" data-max-bytes="<?= submit_build_max_bytes() ?>"></div>
+        <label class="btn btn--ghost build-rows__add">＋ Choose a file
+          <input type="file" id="build-input" hidden></label>
+        <template id="build-row">
+          <div class="build-row">
+            <div class="build-row__file"><strong data-name></strong> <span class="field-hint" data-size></span></div>
+            <label class="post-form__field"><span class="visually-hidden">Platform</span>
+              <input name="build_label[]" maxlength="40" placeholder="Platform, e.g. Windows" list="link-platforms" autocomplete="off"></label>
+            <label class="post-form__field"><span class="visually-hidden">Version</span>
+              <input name="build_version[]" maxlength="30" placeholder="Version, e.g. 1.2" autocomplete="off"></label>
+            <input type="hidden" name="build_token[]" value="">
+            <button type="button" class="link-row__remove" data-remove aria-label="Remove this file" title="Remove">×</button>
+            <div class="build-row__status field-hint" data-status aria-live="polite"></div>
+          </div>
+        </template>
+<?php endif ?>
+      </section>
+<?php endif ?>
 
       <section class="submit-card" id="pictures-card">
         <h2 class="submit-card__title">Pictures &amp; videos</h2>
@@ -505,4 +553,4 @@ render_page_start(
     </section>
   </main>
 <?php
-render_page_end(['/js/shot-editor.js', $mode === 'resource' ? '/js/submit-resource.js' : ($isMod ? '/js/submit-mod.js' : '/js/submit.js')]);
+render_page_end(array_merge(['/js/shot-editor.js', $mode === 'resource' ? '/js/submit-resource.js' : ($isMod ? '/js/submit-mod.js' : '/js/submit.js')], in_array($mode, ['new', 'fix'], true) ? ['/js/submit-builds.js'] : []));

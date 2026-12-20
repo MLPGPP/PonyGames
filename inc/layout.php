@@ -6,7 +6,7 @@
  * /game/12-title, ... CSS/JS get ?v=ASSET_V so browsers fetch new versions.
  */
 
-const ASSET_V = '20261206f'; // bump after changing css/ or js/
+const ASSET_V = '20261220i'; // bump after changing css/ or js/
 
 /**
  * <!DOCTYPE> through the header.
@@ -69,6 +69,7 @@ function render_page_start(string $title, string $active = '', string $descripti
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Silkscreen&display=swap">
   <link rel="stylesheet" href="/css/style.css?v=<?= ASSET_V ?>" />
+  <link rel="stylesheet" href="/css/popup.css?v=<?= ASSET_V ?>" />
 <?= $opts['head'] ?? '' ?>
 </head>
 <body<?= !empty($opts['body_class']) ? ' class="' . h($opts['body_class']) . '"' : '' ?>>
@@ -90,6 +91,7 @@ function render_page_end(array $scripts = [], array $opts = []): void
     foreach ($opts['before_main'] ?? [] as $src) echo $tag($src);
     echo $tag('/js/main.js');
     foreach ($scripts as $src) echo $tag($src);
+    echo $tag('/js/popup.js'); // the popup ("message of the day", Admin → Notify)
     echo "</body>\n</html>\n";
 }
 

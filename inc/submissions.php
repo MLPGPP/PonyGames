@@ -15,6 +15,8 @@ const SUBMIT_PLATFORMS = ['Windows', 'Web', 'Flash', 'Linux', 'OSX', 'Android', 
 const SUBMIT_ENGINES   = ['Unknown', 'Unity', 'Godot', 'Gamemaker', 'RPGMaker', "Ren'Py", 'Construct', 'HTML5', 'Flash', 'UE', 'Clickteam Fusion', 'Java', 'LÖVE', 'Blender', 'Custom/None'];
 const SUBMIT_CHARACTERS = ['M6', 'CMC', 'Secondary Cast', 'Background', 'OC'];
 const SUBMIT_WARNINGS  = ['NSFW', 'Gore'];
+/** Platforms offered for a link of a game (a list to pick from; own text is fine too) */
+const SUBMIT_LINK_PLATFORMS = ['Windows', 'Linux', 'OSX', 'Android', 'iOS', 'Web', 'VR', 'Flash', 'Source code', 'PS4', 'Xbox One', 'Switch', 'SNES', 'Nintendo DS', 'GBA', 'Nintendo 64', 'Game Boy', 'Roblox'];
 const SUBMIT_LINK_TYPES = [
     'download' => 'Download',
     'play'     => 'Play in browser',
@@ -123,6 +125,38 @@ function uploads_dir(): string
 }
 
 /** The fields of a game as the submit form uses them (also used to compare edits). */
+/**
+ * The kind of link a download is in the submit form, the same as its button on the site and in the
+ * admin: a "Play" button is "play", "Author Site" the game page, source code "source", else by its link.
+ */
+function submission_link_type(array $d): string
+{
+    $button = mb_strtolower(trim((string)($d['buttonText'] ?? '')));
+    if ($button === 'play') return 'play';
+    if ($button === 'author site') return 'page';
+    // in games.json "source" means the author's site; source code is a download labelled so
+    if (preg_match('/source\s*code/i', ($d['label'] ?? '') . ' ' . ($d['buttonText'] ?? ''))) return 'source';
+    if ($button === 'download') return 'download';
+    $kind = classify_download($d);
+    return $kind === 'web' ? 'play' : ($kind === 'source' ? 'page' : 'download');
+}
+
+/**
+ * A link's version details from the form, as a download has them: ['_details' => [status, released,
+ * age, author list]] (only filled ones), or [] for a link from an older form that had no such fields.
+ */
+function submission_link_details(array $l): array
+{
+    if (!array_key_exists('status', $l)) return [];
+    $out = [];
+    if (isset(VERSION_STATUSES[(string)$l['status']])) $out['status'] = (string)$l['status'];
+    if (($r = trim((string)($l['released'] ?? ''))) !== '') $out['released'] = $r;
+    if (($a = trim((string)($l['age'] ?? ''))) !== '') $out['age'] = $a;
+    $au = array_values(array_filter(array_map('trim', explode(',', (string)($l['author'] ?? '')))));
+    if ($au) $out['author'] = $au;
+    return ['_details' => $out];
+}
+
 function game_form_values(array $g): array
 {
     $tags = ['genres' => [], 'tags' => [], 'warnings' => []];
@@ -134,17 +168,17 @@ function game_form_values(array $g): array
         elseif ($type === 'other') $tags['tags'][] = $t['label'];
     }
     $links = [];
-    if (!empty($g['url'])) $links[] = ['type' => 'page', 'label' => '', 'url' => $g['url']];
+    $noDetails = ['status' => '', 'released' => '', 'age' => '', 'author' => ''];
+    if (!empty($g['url'])) $links[] = ['type' => 'page', 'label' => '', 'url' => $g['url'], 'version' => ''] + $noDetails;
     foreach ((array)($g['downloads'] ?? []) as $d) {
         if (empty($d['url']) || $d['url'] === ($g['url'] ?? '') || !empty($d['hidden'])) continue; // hidden: not shown to visitors
-        $kind = classify_download($d);
-        // in games.json "source" means the author's site; source code is a download labelled so
-        $isCode = (bool)preg_match('/source\s*code/i', ($d['label'] ?? '') . ' ' . ($d['buttonText'] ?? ''));
-        $links[] = ['type' => $isCode ? 'source' : ($kind === 'web' ? 'play' : ($kind === 'source' ? 'page' : 'download')),
-                    'label' => trim(($d['label'] ?? '') . (!empty($d['version']) ? ' ' . $d['version'] : '')), 'url' => $d['url']];
+        $links[] = ['type' => submission_link_type($d),
+                    'label' => trim((string)($d['label'] ?? '')), 'url' => $d['url'], 'version' => trim((string)($d['version'] ?? '')),
+                    'status' => (string)($d['status'] ?? ''), 'released' => (string)($d['released'] ?? ''), 'age' => (string)($d['age'] ?? ''),
+                    'author' => implode(', ', (array)($d['author'] ?? []))];
     }
     foreach ((array)($g['socials'] ?? []) as $s) {
-        if (!empty($s['url'])) $links[] = ['type' => 'social', 'label' => (string)($s['label'] ?? ''), 'url' => $s['url']];
+        if (!empty($s['url'])) $links[] = ['type' => 'social', 'label' => (string)($s['label'] ?? ''), 'url' => $s['url'], 'version' => ''] + $noDetails;
     }
     return [
         'title' => (string)($g['title'] ?? ''),
@@ -281,20 +315,45 @@ function build_game_json(array $v, ?array $base = null, ?int $newId = null, arra
                     'page'   => ['Website', 'Author Site', 'source'],
                     default  => ['Download', 'Download', 'download'],
                 };
-                $downloads[] = ['label' => $l['label'] !== '' ? $l['label'] : $label, 'url' => $l['url'], 'buttonText' => $button, 'type' => $type];
+                $downloads[] = array_filter(['label' => $l['label'] !== '' ? $l['label'] : $label, 'version' => trim((string)($l['version'] ?? '')), 'url' => $l['url'], 'buttonText' => $button, 'type' => $type, '_type' => $l['type']], fn($x) => $x !== '')
+                    + submission_link_details($l);
             } else {
                 $socials[] = array_filter(['url' => $l['url'], 'label' => $l['label']], fn($x) => $x !== '');
             }
         }
-        // keep mirrors (and the MD5) the moderators added to downloads that are still there
+        // a download that is still there stays as it was (button, mirrors, MD5…), with the label and the
+        // version from the form ("Windows 1.0" as one label, from older forms: only when it was really changed)
         foreach ((array)($g['downloads'] ?? []) as $old) {
             foreach ($downloads as &$d) {
-                if ($d['url'] !== ($old['url'] ?? null)) continue;
-                if (!empty($old['mirrors'])) $d['mirrors'] = $old['mirrors'];
-                if (!empty($old['md5'])) $d['md5'] = $old['md5'];
+                if ($d['url'] !== ($old['url'] ?? null) || !empty($d['_kept'])) continue;
+                $new = $old;
+                if (($d['_type'] ?? '') !== '' && $d['_type'] !== submission_link_type($old)) {
+                    // the kind of link was changed in the form (e.g. Download → Play in browser): its button too
+                    $new['buttonText'] = $d['buttonText'];
+                    $new['type'] = $d['type'];
+                }
+                $label = trim((string)$d['label']);
+                $version = trim((string)($d['version'] ?? ''));
+                $was = trim(($old['label'] ?? '') . (!empty($old['version']) ? ' ' . $old['version'] : ''));
+                if ($version !== '' || $label !== $was) {
+                    if ($label !== '') $new['label'] = $label;
+                    if ($version !== '') $new['version'] = $version; else unset($new['version']);
+                }
+                unset($new['hidden']);
+                // the version's details as the form has them (it showed the game's own, so emptied is emptied)
+                if (array_key_exists('_details', $d)) {
+                    unset($new['status'], $new['released'], $new['age'], $new['author']);
+                    $new = array_merge($new, $d['_details']);
+                }
+                $d = $new + ['_kept' => true];
             }
             unset($d);
         }
+        foreach ($downloads as &$d) {
+            if (array_key_exists('_details', $d) && empty($d['_kept'])) $d = array_merge($d, $d['_details']);
+            unset($d['_kept'], $d['_type'], $d['_details']);
+        }
+        unset($d);
         // hidden downloads weren't in the visitor's form: they stay
         foreach ((array)($g['downloads'] ?? []) as $old) if (!empty($old['hidden'])) $downloads[] = $old;
         $g['url'] = $url !== '' ? $url : ($downloads[0]['url'] ?? ($g['url'] ?? ''));
@@ -316,7 +375,12 @@ function submission_value_text($value): string
 {
     if (is_array($value)) {
         if ($value && is_array(reset($value))) {
-            return implode("\n", array_map(fn($l) => (SUBMIT_LINK_TYPES[$l['type']] ?? $l['type']) . ($l['label'] !== '' ? ' (' . $l['label'] . ')' : '') . ': ' . $l['url'], $value));
+            return implode("\n", array_map(function ($l) {
+                $det = implode(' · ', array_filter([VERSION_STATUSES[$l['status'] ?? ''] ?? '', (string)($l['released'] ?? ''), (string)($l['age'] ?? ''),
+                    ($l['author'] ?? '') !== '' ? 'by ' . $l['author'] : '']));
+                return (SUBMIT_LINK_TYPES[$l['type']] ?? $l['type']) . (trim(($l['label'] ?? '') . ' ' . ($l['version'] ?? '')) !== '' ? ' (' . trim(($l['label'] ?? '') . ' ' . ($l['version'] ?? '')) . ')' : '')
+                    . ': ' . $l['url'] . ($det !== '' ? ' [' . $det . ']' : '');
+            }, $value));
         }
         return implode(', ', $value);
     }

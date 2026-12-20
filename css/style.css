@@ -3909,6 +3909,7 @@ body.gf-locked {
 .bounty-loading { grid-column: 1 / -1; text-align: center; color: #fff3df; font-weight: 600; margin: 2rem 0; }
 .bounty-empty { grid-column: 1 / -1; background: #f3e3c3; color: #3a2a18; border-radius: var(--radius-md); }
 .bounty-empty .games-empty__text { color: #5c4630; }
+.bounty-empty .games-empty__title { color: #3a2a18; } /* dark ink on the paper, in every theme */
 
 .poster {
   --ink: #3a2412;
@@ -4158,6 +4159,7 @@ body.gf-locked {
 
 .link-rows { display: flex; flex-direction: column; gap: 0.6rem; }
 .link-row { display: grid; grid-template-columns: 190px minmax(0, 1.6fr) minmax(0, 1fr) auto; gap: 0.5rem; align-items: center; }
+.link-row--version { grid-template-columns: 190px minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, .6fr) auto; }
 .link-row__remove { width: 2.2rem; height: 2.2rem; border-radius: 50%; border: 1px solid var(--color-border); background: transparent; color: var(--color-text-muted); font-size: 1.2rem; line-height: 1; cursor: pointer; }
 .link-row__remove:hover { color: var(--color-brand-red); border-color: var(--color-brand-red); }
 .link-rows__add { align-self: flex-start; }
@@ -4165,7 +4167,7 @@ body.gf-locked {
   .link-row { grid-template-columns: minmax(0, 1fr) auto; padding: 0.75rem; border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
   .link-row__type { grid-column: 1; grid-row: 1; }
   .link-row__remove { grid-column: 2; grid-row: 1; }
-  .link-row__url, .link-row__label { grid-column: 1 / -1; }
+  .link-row__url, .link-row__label, .link-row__version { grid-column: 1 / -1; }
 }
 
 .drop-zone { position: relative; display: flex; flex-direction: column; align-items: center; gap: 0.35rem; padding: 1.6rem 1rem; border: 2px dashed var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); cursor: pointer; text-align: center; transition: border-color var(--transition), background var(--transition); }
@@ -4719,3 +4721,42 @@ body.gf-locked {
 /* on is the normal state here, so not in warning red: the colours of a black tag */
 .gf__heads .nsfw-toggle input:checked ~ .nsfw-toggle__track { background: #0a0a0d; border-color: #6b6b85; }
 .gf__heads .nsfw-toggle input:checked ~ .nsfw-toggle__label { color: var(--color-text); }
+
+/* game files with a submission (js/submit-builds.js) */
+.build-rows { display: flex; flex-direction: column; gap: 0.6rem; margin-bottom: 0.6rem; }
+.build-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .7fr) auto; gap: 0.5rem; align-items: center; padding: 0.6rem; border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
+.build-row__file { overflow-wrap: anywhere; }
+.build-row__status { grid-column: 1 / -1; }
+.build-row.is-done { border-color: var(--color-brand-green, #3ba55d); }
+.build-row.is-error { border-color: var(--color-brand-red); }
+.build-rows__add { position: relative; cursor: pointer; align-self: flex-start; }
+@media (max-width: 700px) { .build-row { grid-template-columns: minmax(0, 1fr) auto; } .build-row .post-form__field { grid-column: 1 / -1; } }
+
+/* a version's own details above its download buttons (game page) */
+.dl-version-info { display: flex; flex-wrap: wrap; gap: .35rem .75rem; margin: .35rem 0 .5rem; font-size: .82rem; opacity: .85; }
+.dl-version-info__status { font-weight: 700; }
+.dl-version-info__age { padding: 0 .4em; border-radius: .4em; border: 1px solid currentColor; font-weight: 700; font-size: .75rem; }
+.dl-version-info__age.is-nsfw { color: #c0392b; }
+
+/* "About this version" under a link in the submit form */
+.link-row__more { grid-column: 1 / -1; font-size: 0.9rem; }
+.link-row__more > summary { cursor: pointer; color: var(--color-text-muted); font-weight: 600; }
+.link-row__more-sum { font-weight: 400; }
+.link-row__more-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; margin-top: 0.5rem; }
+.link-row__more-wide { grid-column: 1 / -1; }
+@media (max-width: 700px) { .link-row__more-fields { grid-template-columns: minmax(0, 1fr); } }
+
+/* like and bookmark in the game pop-up (js/main.js), next to Share */
+.detail-panel__social { display: contents; }
+.detail-panel__social[hidden] { display: none; }
+.detail-panel__act { align-self: flex-start; display: inline-flex; align-items: center; gap: 0.4rem; margin: 0.25rem 0 0.5rem 0.5rem; padding: 0 0.9rem; }
+.detail-panel__act-n { font-family: var(--font-pixel); font-size: 0.78rem; opacity: 0.85; }
+.detail-panel__act.is-on { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-on-accent); }
+.detail-panel__act.is-on svg { fill: currentColor; }
+.detail-panel__act svg { fill: none; stroke: currentColor; stroke-width: 2; }
+.detail-panel__act-hint { flex: 0 0 100%; margin: 0 0 0.5rem; font-size: 0.85rem; color: var(--color-text-muted); }
+.detail-panel__act-hint[hidden] { display: none; }
+
+/* a long list of makers on a card: at most 2 lines (else the whole row of cards gets that tall);
+   the full list is in the pop-up on hover and on the game page */
+.card__body .card__author { line-height: 1.35; max-height: 2.7em; overflow: hidden; overflow-wrap: anywhere; }
