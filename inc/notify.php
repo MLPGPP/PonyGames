@@ -193,7 +193,7 @@ function notify_linked(string $kind, int $uid, string $gid, string $title, strin
 /** Unread messages from the moderators: these make the bell show up even when it's turned off. */
 function moderation_unread(int $uid): int
 {
-    $st = db()->prepare("SELECT COUNT(*) FROM notifications WHERE user_id = ? AND kind IN ('mod', 'sub', 'tip', 'req') AND read_at IS NULL");
+    $st = db()->prepare("SELECT COUNT(*) FROM notifications WHERE user_id = ? AND kind IN ('mod', 'sub', 'tip', 'req', 'news') AND read_at IS NULL");
     $st->execute([$uid]);
     return (int)$st->fetchColumn();
 }
@@ -307,7 +307,7 @@ function digest_queue(?int $cutoff = null): array
                          LEFT JOIN users a ON a.id = n.actor_id
                          WHERE n.emailed_at IS NULL AND n.read_at IS NULL AND n.created_at > $since AND n.created_at <= $cutoff
                            AND u.notify_email = 1 AND u.email_verified = 1 AND u.email <> ''
-                           AND ((n.kind = 'update' AND u.notify_updates = 1) OR (n.kind = 'reply' AND u.notify_replies = 1) OR n.kind IN ('mod', 'sub', 'tip', 'req'))
+                           AND ((n.kind = 'update' AND u.notify_updates = 1) OR (n.kind = 'reply' AND u.notify_replies = 1) OR n.kind IN ('mod', 'sub', 'tip', 'req', 'news'))
                            AND " . NOTIFICATION_LIVE_SQL . "
                          ORDER BY n.user_id, n.created_at DESC");
     $byUser = [];
@@ -364,10 +364,12 @@ function send_digest_email(array $user, array $items, array $games): bool
     $subs = array_values(array_filter($items, fn($n) => $n['kind'] === 'sub'));
     $tips = array_values(array_filter($items, fn($n) => $n['kind'] === 'tip'));
     $reqs = array_values(array_filter($items, fn($n) => $n['kind'] === 'req'));
+    $news = array_values(array_filter($items, fn($n) => $n['kind'] === 'news')); // sent by the team (admin/notify.php)
     $font = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;";
     $count = fn(int $n, string $one, string $more) => $n . ' ' . ($n === 1 ? $one : $more);
 
     $parts = [];
+    if ($news) $parts[] = $count(count($news), 'message from the team', 'messages from the team');
     if ($updates) $parts[] = $count(count($updates), 'game update', 'game updates');
     if ($replies) $parts[] = $count(count($replies), 'reply', 'replies');
     if ($subs) $parts[] = $count(count($subs), 'submission checked', 'submissions checked');
@@ -399,6 +401,7 @@ function send_digest_email(array $user, array $items, array $games): bool
     };
     $gameLink = fn(string $gid, string $hash = '') => isset($games[$gid]) ? $site . game_path($games[$gid]) . $hash : $site . '/games';
     $gameTitle = fn(string $gid, string $fallback) => (string)($games[$gid]['title'] ?? $fallback);
+    $section('From the Pony Games team', $news, fn($n) => [(string)$n['title'], (string)$n['body'], $site . ((string)$n['link'] !== '' ? (string)$n['link'] : '/')]);
     $section('Your submissions', $subs, fn($n) => [(string)$n['title'], (string)$n['body'], $site . (string)$n['link']]);
     $section('Asset requests', $reqs, fn($n) => [(string)$n['title'], (string)$n['body'], $site . (string)$n['link']]);
     $section('Bounty board', $tips, fn($n) => [(string)$n['title'], (string)$n['body'], $site . (string)$n['link']]);

@@ -107,7 +107,7 @@ function admin_head(string $title): void
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<meta name="robots" content="noindex, nofollow"><title>' . h($title) . ' | Pony Games admin</title>'
         . '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Silkscreen&amp;display=swap">'
-        . '<link rel="stylesheet" href="admin.css?v=53"></head><body>';
+        . '<link rel="stylesheet" href="admin.css?v=59"></head><body>';
 }
 
 /** The menu at the top of every admin page. $counts: reports, submissions. */
@@ -144,6 +144,7 @@ function admin_nav(string $active, array $counts = []): void
         . '<span class="sep" aria-hidden="true"></span>'
         . $item('stats.php', 'Stats', ['stats'])
         . $item('mail.php', 'Email', ['mail'])
+        . $item('notify.php', 'Notify', ['notify'])
         . $item('archive.php', 'Archive', ['archive'])
         . $item('log.php', 'Log', ['log'])
         . '</nav><div class="header__me"><span class="who">' . $me . '</span>'
@@ -165,7 +166,7 @@ function admin_nav(string $active, array $counts = []): void
             . ($q['changes'] ?? [] ? 'Changes to games: #' . h(implode(', #', array_unique(array_map(fn($c) => (string)($c['id'] ?? '?'), (array)$q['changes'])))) . '. ' : '')
             . ($q['deletes'] ?? [] ? 'Deleted games: #' . h(implode(', #', array_map(fn($d) => (string)(is_array($d) ? ($d['id'] ?? '?') : $d), (array)$q['deletes']))) . '. ' : '')
             . '</p><p>Cancel: these changes are thrown away and never go to the sheet (the site keeps them). Games that then miss in the sheet: '
-            . 'Games → Compare with the sheet → “Games only on the site”.</p>'
+            . 'Games → Google Sheet tool → “Games only on the site”.</p>'
             . '<label class="check"><input type="checkbox" name="sure" value="1" required> I\'m sure</label> '
             . '<button class="small danger" name="do" value="sheet-discard">Cancel the waiting changes</button></details>'
             . '</form></div>';

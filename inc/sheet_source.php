@@ -69,7 +69,12 @@ const SRC_STATUS_NEW = ['Released' => 'released', 'In Development' => 'beta', 'U
 const SRC_PLATFORMS = [
     'windows' => 'Windows', 'windows_x32' => 'Windows', 'linux' => 'Linux', 'osx' => 'OSX', 'android' => 'Android',
     'web' => 'Web', 'flash' => 'Flash', 'source code' => 'Source code', 'vr' => 'VR', 'ios' => 'iOS',
+    'ps4' => 'PS4', 'xboxone' => 'Xbox One', 'switch' => 'Switch', 'snes' => 'SNES', 'nintendo ds' => 'Nintendo DS',
+    'gba' => 'GBA', 'nintendo x64' => 'Nintendo 64', 'game boy' => 'Game Boy', 'roblox' => 'Roblox',
 ];
+/** The download labels offered in the game editor (a list to pick from, or type your own): the sheet's platforms */
+const GAME_DOWNLOAD_LABELS = ['Windows', 'Linux', 'OSX', 'Android', 'iOS', 'Web', 'VR', 'Flash', 'Source code',
+    'PS4', 'Xbox One', 'Switch', 'SNES', 'Nintendo DS', 'GBA', 'Nintendo 64', 'Game Boy', 'Roblox'];
 /** Words in "common tags" that aren't tags on the site. */
 const SRC_SKIP_TAGS = ['?', '~', 'oc only'];
 
@@ -179,7 +184,7 @@ function src_date(string $v): ?string
 function src_downloads(array $rows, $old): array
 {
     $old = is_array($old) ? array_values($old) : [];
-    $fromSheet = [];
+    $fromSheet = $meta = [];
     // builds of type Game / Game Source; a game without those (a mod, a DLC…) uses all its builds that work
     $types = array_map(fn($r) => mb_strtolower(src_val($r, 'type')), $rows);
     $useAll = !array_intersect($types, SRC_DOWNLOAD_TYPES);
@@ -199,9 +204,11 @@ function src_downloads(array $rows, $old): array
             if (preg_match('#^https?://\S+$#', $m)) $mirrors[] = ['url' => $m, 'label' => $name];
         }
         $fromSheet[$url] = ['label' => $label, 'version' => $version, 'url' => $url, 'buttonText' => 'Download', 'mirrors' => $mirrors];
+        $meta[$url] = src_row_meta($r);
         if ($plat === 'flash') {
             $play = 'https://flash.mare.by/g?id=' . $build;
             $fromSheet[$play] = ['label' => $label, 'version' => $version, 'url' => $play, 'buttonText' => 'Play', 'mirrors' => []];
+            $meta[$play] = $meta[$url];
         }
     }
     $isArchive = fn(string $u) => (bool)preg_match('#^https?://(games\.mare\.by/\d+|flash\.mare\.by/g\?id=\d+)$#', $u);
@@ -222,7 +229,7 @@ function src_downloads(array $rows, $old): array
             $out[] = $d; // added on the site
         }
     }
-    foreach ($fromSheet as $d) $out[] = $d;
+    foreach ($fromSheet as $d) $out[] = $d + ($meta[$d['url']] ?? []);
     return $out;
 }
 
@@ -315,7 +322,7 @@ function src_apply(array $g, array $rows, array $e, array $edited, array $vocab)
  * description and the rest are checked and chosen in Admin → Compare with the
  * sheet. Returns [game, changed fields].
  */
-function src_sync_builds(array $g, array $rows, array $taken = []): array
+function src_sync_builds(array $g, array $rows, array $taken = [], bool $add = true): array
 {
     // $taken: archive build id => id of the game on the site that has it (a build belongs to one game:
     // a build id in a row of another game means rows or ids got mixed up, so it isn't added)
@@ -340,7 +347,7 @@ function src_sync_builds(array $g, array $rows, array $taken = []): array
         $downloads[] = $d;
     }
     $plats = array_values((array)($g['platforms'] ?? []));
-    foreach ($fromSheet as $d) {
+    foreach ($add ? $fromSheet : [] as $d) { // $add false: only take builds off (the broken ones)
         if (in_array((string)$d['url'], $have, true) || in_array($idOf((string)$d['url']), $trash, true)) continue;
         $bid = $idOf((string)$d['url']);
         if ($bid !== '' && isset($taken[$bid]) && (string)$taken[$bid] !== (string)$g['id']) { $clash[$bid] = $taken[$bid]; continue; }
@@ -593,9 +600,74 @@ function src_new_row(array $g): array
 /** Download label on the site -> platform in the sheet */
 function src_sheet_platform(string $label): string
 {
-    $map = ['windows' => 'windows', 'linux' => 'linux', 'osx' => 'OSX', 'android' => 'android', 'web' => 'web', 'flash' => 'flash',
-        'source code' => 'Source Code', 'vr' => 'vr', 'ios' => 'ios'];
+    $map = ['windows' => 'windows', 'linux' => 'linux', 'osx' => 'OSX', 'mac' => 'OSX', 'macos' => 'OSX', 'android' => 'android', 'web' => 'web', 'flash' => 'flash',
+        'source code' => 'Source Code', 'vr' => 'vr', 'ios' => 'ios', 'windows x32' => 'windows_x32', 'windows_x32' => 'windows_x32',
+        'ps4' => 'ps4', 'xbox one' => 'xboxone', 'xboxone' => 'xboxone', 'switch' => 'switch', 'snes' => 'SNES', 'nintendo ds' => 'Nintendo DS',
+        'gba' => 'GBA', 'nintendo 64' => 'Nintendo x64', 'nintendo x64' => 'Nintendo x64', 'game boy' => 'Game Boy', 'roblox' => 'roblox'];
     return $map[mb_strtolower(trim($label))] ?? ($label !== '' ? $label : '?');
+}
+
+/**
+ * The downloads that aren't archive builds (a link to itch.io, a file somewhere else…), as
+ * versions for the sheet too: url => [version, platform, link]. Not hidden ones, the game's
+ * own page, or "author site" links.
+ */
+function src_links(array $g): array
+{
+    $out = [];
+    foreach (array_values((array)($g['downloads'] ?? [])) as $pos => $d) {
+        $u = trim((string)($d['url'] ?? ''));
+        if (!is_array($d) || $u === '' || !empty($d['hidden'])) continue;
+        if (preg_match('#^https?://(?:games\.mare\.by/|flash\.mare\.by/g\?id=)\d+$#', $u)) continue; // an archive build (src_builds())
+        if (($d['type'] ?? '') === 'source' || ($d['buttonText'] ?? '') === 'Author Site') continue;
+        // a version is known by its link: the same link twice counts once (the first one)
+        if (isset($out[$u])) continue;
+        $out[$u] = ['version' => (string)($d['version'] ?? ''), 'platform' => src_sheet_platform((string)($d['label'] ?? '')), 'link' => $u, 'pos' => $pos] + src_version_meta($d);
+    }
+    return $out;
+}
+
+/**
+ * All versions of a game for the sheet (archive builds and links elsewhere), the oldest version
+ * first; the first one gets fill_empty: it goes into the game's own row when that has no version yet.
+ */
+function src_version_entries(array $g): array
+{
+    $out = [];
+    foreach (src_builds($g) as $bid => $b) $out[] = ['build' => (string)$bid, 'old_build' => null] + $b;
+    foreach (src_links($g) as $l) $out[] = ['build' => '', 'link' => $l['link']] + array_diff_key($l, ['link' => 1, 'pos' => 1]);
+    usort($out, fn($a, $b) => version_compare(preg_replace('/[^0-9.]/', '', (string)$a['version']) ?: '0', preg_replace('/[^0-9.]/', '', (string)$b['version']) ?: '0')
+        ?: strnatcasecmp((string)$a['version'], (string)$b['version']));
+    if ($out) $out[0]['fill_empty'] = true;
+    return $out;
+}
+
+/**
+ * A download's own details for the sheet (only the filled ones): status, release (date),
+ * age (restriction), author (creator(s) \ publisher, with commas).
+ */
+function src_version_meta(array $d): array
+{
+    $out = [];
+    if (($s = (string)($d['status'] ?? '')) !== '') $out['status'] = $s;
+    if (($r = (string)($d['released'] ?? '')) !== '') $out['release'] = $r;
+    if (($a = (string)($d['age'] ?? '')) !== '') $out['age'] = $a;
+    if ($au = array_values(array_filter(array_map('strval', (array)($d['author'] ?? []))))) $out['author'] = implode(', ', src_sheet_list($au));
+    return $out;
+}
+
+/** The other way: a sheet row's status, release date, age restriction and creators as a download's details */
+function src_row_meta(array $r): array
+{
+    $out = [];
+    $s = mb_strtolower(src_val($r, 'status'));
+    if (!src_blank($s)) $out['status'] = isset(VERSION_STATUSES[$s]) ? $s : str_replace(' ', '', $s);
+    if (!isset(VERSION_STATUSES[$out['status'] ?? ''])) unset($out['status']);
+    if ($d = src_date(src_val($r, 'release'))) $out['released'] = $d;
+    $a = src_val($r, 'age');
+    if (!src_blank($a)) $out['age'] = mb_strtoupper(trim($a)) === trim($a) || in_array(mb_strtoupper(trim($a)), VERSION_AGES, true) ? mb_strtoupper(trim($a)) : trim($a);
+    if ($au = src_list(src_val($r, 'author'))) $out['author'] = $au;
+    return $out;
 }
 
 /** The archive builds among a game's downloads: build id => [version, platform, telegram] */
@@ -609,6 +681,7 @@ function src_builds(array $g): array
         $b = $out[$m[1]] ?? ['version' => (string)($d['version'] ?? ''), 'platform' => src_sheet_platform((string)($d['label'] ?? '')), 'telegram' => '', 'md5' => ''];
         if ($tg !== '') $b['telegram'] = $tg;
         if (!empty($d['md5'])) $b['md5'] = strtoupper((string)$d['md5']);
+        $b += src_version_meta($d); // a Play and a Download of one build: the first one's details
         $out[$m[1]] = $b;
     }
     return $out;
@@ -644,11 +717,36 @@ function src_build_changes(array $old, array $new): array
  * old value or is empty), {mode: "status", old, new, value} (same, by status
  * group), or {mode: "list", add: [...], remove: [...]} (a comma list).
  */
+/** A name for matching site and sheet: lower case, without punctuation, single spaces ("Home: Equestria" = "home equestria") */
+function src_name_key(string $s): string
+{
+    $s = mb_strtolower(trim($s));
+    $s = preg_replace('/[\[\](){}:;,.!?\'"“”‘’\-–—_&+\/\\|#~*]+/u', ' ', $s);
+    return trim(preg_replace('/\s+/u', ' ', $s));
+}
+
+/**
+ * Is $name (from the sheet) this game's name? The same name also written with other punctuation
+ * or case, or the name linked to it in the admin (Google Sheet tool → Fix problems: "sheetName").
+ */
+function src_same_name(array $g, string $name): bool
+{
+    $k = src_name_key($name);
+    if ($k === '') return false;
+    return $k === src_name_key((string)($g['title'] ?? '')) || ($g['sheetName'] ?? '') !== '' && $k === src_name_key((string)$g['sheetName']);
+}
+
+/** The name the sheet has for this game (the linked one, else its title) */
+function src_sheet_name(array $g): string
+{
+    return (string)(($g['sheetName'] ?? '') !== '' ? $g['sheetName'] : ($g['title'] ?? ''));
+}
+
 function source_changes(array $before, array $after, bool $full = true): array
 {
     // $full = false (the automatic sync on every save): only new games and the builds (a new
     // build, one moved to the trash or back, one deleted for good, one taken off): the game's
-    // info stays as the sheet has it (that's checked and chosen in Admin → Compare with the sheet)
+    // info stays as the sheet has it (that's checked and chosen in Admin → Google Sheet tool)
     $old = [];
     foreach ($before as $g) if (isset($g['id'])) $old[(string)$g['id']] = $g;
     $changes = $adds = [];
@@ -656,7 +754,8 @@ function source_changes(array $before, array $after, bool $full = true): array
         if (!isset($g['id'])) continue;
         $id = (string)$g['id'];
         if (!isset($old[$id])) {
-            $adds[] = ['id' => $id, 'values' => src_new_row($g)];
+            // a new game: its row, and its versions (the first in that row, the others in rows below it)
+            $adds[] = ['id' => $id, 'values' => src_new_row($g), 'builds' => src_version_entries($g)];
             continue;
         }
         $o = $old[$id];
@@ -702,8 +801,7 @@ function source_changes(array $before, array $after, bool $full = true): array
         $oldB = src_builds($o);
         $newB = src_builds($g);
         $b = src_build_changes($oldB, $newB);
-        // automatic: only builds that are new (or got another build id), not changed details of existing ones
-        if (!$full) $b = array_values(array_filter($b, fn($x) => !isset($oldB[(string)$x['build']])));
+        // also automatic: a build whose details changed on the site (version, platform…): its own row is updated
         $moved = array_map('strval', array_filter(array_column($b, 'old_build')));
         // builds removed in the admin (to the trash): their row's type is "Build Broken";
         // put back: "Game" again; forgotten (deleted for good, never downloaded): their row goes
@@ -717,13 +815,37 @@ function source_changes(array $before, array $after, bool $full = true): array
             $bid = (string)$bid;
             if (!isset($newB[$bid]) && !in_array($bid, $moved, true) && !in_array($bid, $remG, true) && !in_array($bid, $remO, true)) $b[] = ['build' => $bid, 'remove' => true];
         }
+        // downloads without an archive build (a link elsewhere): a row too, with the link in "source link".
+        // A changed version or platform: that row is updated; a changed link in the same place of the
+        // list: that row gets the new link (old_link); a new download: always a new row.
+        $oldL = src_links($o);
+        $newL = src_links($g);
+        $plain = fn(array $l) => array_diff_key($l, ['link' => 1, 'pos' => 1]); // version, platform and its details
+        $removed = array_diff_key($oldL, $newL);
+        foreach ($newL as $k => $l) {
+            $k = (string)$k;
+            if (isset($oldL[$k])) {
+                if ($plain($oldL[$k]) != $plain($l)) $b[] = ['build' => '', 'link' => $l['link'], 'old_version' => $oldL[$k]['version'], 'edit' => true] + $plain($l);
+                continue;
+            }
+            $was = null;
+            foreach ($removed as $ok => $ol) {
+                if ($ol['pos'] === $l['pos']) { $was = $ol; unset($removed[$ok]); break; }
+            }
+            $b[] = $was !== null ? ['build' => '', 'link' => $l['link'], 'old_link' => $was['link'], 'old_version' => $was['version'], 'edit' => true] + $plain($l)
+                : ['build' => '', 'link' => $l['link']] + $plain($l);
+        }
+        foreach ($removed as $l) $b[] = ['build' => '', 'link' => $l['link'], 'old_version' => $l['version'], 'remove' => true];
         if ($b) $set['_builds'] = ['mode' => 'builds', 'builds' => $b];
-        if ($set) $changes[] = ['id' => $id, 'title' => (string)$o['title'], 'set' => $set];
+        // 'add': for a game that never reached the sheet (a draft of a submission, or a send that failed):
+        // then the script adds it as a new game instead (with all its versions)
+        if ($set) $changes[] = ['id' => $id, 'title' => src_sheet_name($o), 'set' => $set,
+            'add' => ['id' => $id, 'values' => src_new_row($g), 'builds' => src_version_entries($g)]];
     }
     // games deleted on the site: their rows stay in the sheet (the ids would move), marked "Deleted from site"
     $now = [];
     foreach ($after as $g) if (isset($g['id'])) $now[(string)$g['id']] = true;
     $deletes = [];
-    foreach ($old as $id => $o) if (!isset($now[$id])) $deletes[] = ['id' => (string)$id, 'title' => (string)$o['title']];
+    foreach ($old as $id => $o) if (!isset($now[$id])) $deletes[] = ['id' => (string)$id, 'title' => src_sheet_name($o)];
     return ['changes' => $changes, 'adds' => $adds, 'deletes' => $deletes];
 }

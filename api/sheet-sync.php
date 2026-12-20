@@ -7,13 +7,11 @@
  *   POST {identity, who, nextId, edited: ["status", ...],
  *         games: [{id: "12", rows: [{row: 40, edited: true, oldName: "...", values: {"name's": "...", ...}}, ...]}]}
  *
- * Automatic: a new game (a new name) is added hidden, and for the others only their builds
- * change (src_sync_builds()); the other info is checked in Admin → Compare with the sheet.
- * (inc/sheet_source.php has how
- * each column maps to the site). An edit in a build column (version, platform,
- * archive build id…) rebuilds the game's archive downloads from its rows.
- * A row with a name whose id isn't on the site yet becomes a new game with
- * that same id (src_new_game()). Deleting rows deletes nothing on the site.
+ * Automatic now is only this: builds the sheet marks as broken, lost or removed go off the
+ * site (src_sync_builds() without adding). New games and new versions never come by
+ * themselves (ids in the sheet can move): they're added by hand in Admin → Games →
+ * Google Sheet tool, or with "Add from the sheet" in the game editor.
+ * Deleting rows deletes nothing on the site.
  * Every change is a normal save: backup, "Recent changes" with roll back, and
  * members who bookmarked the game get their notification.
  *
@@ -46,14 +44,15 @@ function reply(array $data, int $code = 200): never
             if (!empty($r['error'])) $problems[] = $label . ' (rows ' . implode(', ', (array)($r['rows'] ?? [])) . '): ' . $r['error'];
             elseif (!empty($r['new'])) $lines[] = $label . ' added (hidden)';
             elseif (!empty($r['changed'])) $lines[] = $label . ': ' . implode(', ', (array)$r['changed']);
-            else $lines[] = $label . ': no change';
         }
         if (empty($data['ok'])) $problems[] = (string)($data['error'] ?? 'refused');
+        if (!$lines && !$problems) goto send; // nothing happened and nothing went wrong: not logged (no spam)
         $sent = array_map(fn($g) => '#' . ($g['id'] ?? '?'), (array)($body['games'] ?? $body['mods'] ?? []));
         sheet_log('from', ($body['tab'] ?? '') === 'mods' ? 'mods' : 'edit', !$problems,
             ($lines ? implode('; ', $lines) : ($sent ? 'sent: ' . implode(', ', array_slice($sent, 0, 40)) : 'request')) . (isset($body['edited']) ? ' · columns: ' . implode(', ', (array)$body['edited']) : ''),
             implode("\n", $problems), (string)($GLOBALS['who'] ?? ('Google Sheet' . (is_string($body['who'] ?? null) && $body['who'] !== '' ? ' (' . $body['who'] . ')' : ''))));
     }
+    send:
     http_response_code($code);
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
@@ -125,7 +124,6 @@ $data = load_content('games');
 $games = (array)($data['games'] ?? []);
 $index = [];
 foreach ($games as $i => $g) $index[(string)$g['id']] = $i;
-$maxSiteId = max($index ? max(array_map('intval', array_keys($index))) : -1, highest_id_ever('games')); // a new game from the sheet must be above this
 $vocab = src_vocab($games);
 $results = [];
 $what = [];
@@ -149,64 +147,23 @@ foreach (array_slice((array)($body['games'] ?? []), 0, 200) as $game) {
     if (!$editedRows) continue;
     $e = $editedRows[0]['values'];
     try {
-        if (!preg_match('/^\d+$/', $id)) {
-            if (trim(src_val($e, 'title')) === '') { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; }
-            throw new RuntimeException('this row has no id (is the formula in the id column missing?)');
-        }
-        $names = array_map(fn($r) => $low(src_val($r, 'title')), $rows);
-        if (!isset($index[$id])) {
-            // not on the site yet: a new game (every name in the sheet is a game on the site)
-            if (src_val($e, 'title') === '' || src_deleted_game($rows)) { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; } // (deleted on the site: stays deleted)
-            // safety: moved ids (a row inserted above) must not turn into new games
-            $newTitle = $low(src_val($e, 'title'));
-            foreach ($games as $other) {
-                if ($low((string)($other['title'] ?? '')) === $newTitle) {
-                    throw new RuntimeException('"' . src_val($e, 'title') . '" is already on the site as #' . $other['id'] . ', but has id ' . $id
-                        . ' here. Did the ids move (a row added above)? Not added; put the new row at the bottom');
-                }
-            }
-            if ((int)$id <= $maxSiteId) {
-                throw new RuntimeException('id ' . $id . ' is not new: the site already has games up to #' . $maxSiteId
-                    . ', and a new game gets the next number at the bottom. Did the ids move (a row added above)? Not added. If it is right,'
-                    . ' add it in the admin: Games → Compare with the sheet → Games only in the sheet');
-            }
-            $g = src_new_game((int)$id, $rows, $vocab);
-            // its builds may not belong to a game on the site already (same rows under a moved id)
-            $taken ??= src_taken_builds($games);
-            foreach ((array)($g['downloads'] ?? []) as $d) {
-                if (preg_match('#(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $m) && isset($taken[$m[1]])) {
-                    throw new RuntimeException('build ' . $m[1] . ' already belongs to #' . $taken[$m[1]] . ' on the site, so this is not a new game. Did the ids move? Not added');
-                }
-            }
-            $games[] = $g;
-            $index[$id] = count($games) - 1;
-            $taken = src_taken_builds($games);
-            $what[] = 'added #' . $g['id'] . ' ' . $g['title'];
-            $results[] = ['id' => $id, 'rows' => $rowNos, 'new' => true, 'page' => site_url() . game_path($g)];
-            continue;
-        }
+        // Nothing new comes to the site by itself any more (new games and new versions: by hand in
+        // Admin → Games → Google Sheet tool, or "Add from the sheet" in the game editor), because
+        // ids in the sheet can move. Only builds the sheet marks as broken / lost / removed go off the site.
+        if (!preg_match('/^\d+$/', $id) || !isset($index[$id])) { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; }
         $site = $games[$index[$id]];
-        $title = $low((string)$site['title']);
-        $same = in_array($title, $names, true) || (in_array('title', $edited, true) && in_array($title, $oldNames, true));
+        [$g, $changed] = src_sync_builds($site, $rows, [], false);
+        if (!$changed) { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; } // nothing to do: not logged
+        // to be safe when ids moved: the name has to be the game's name on the site
+        $same = false;
+        foreach ($rows as $r) if (src_same_name($site, src_val($r, 'title'))) $same = true;
+        foreach ($oldNames as $on) if (src_same_name($site, $on)) $same = true;
         if (!$same) {
             throw new RuntimeException('id ' . $id . ' is "' . $site['title'] . '" on the site, but "' . src_val($e, 'title')
-                . '" here. Did the ids move (a name added or changed in a row above)? Nothing was saved.');
+                . '" here, so its broken builds were not taken off the site. Did the ids move (a name added or changed in a row above)?');
         }
-        // only the builds (new ones, broken ones): the rest of the game's info is not synced by itself
-        // any more (Admin → Games → Compare with the sheet: check and choose per row)
-        [$g, $changed, $clash] = src_sync_builds($site, $rows, $taken ??= src_taken_builds($games));
-        if ($changed) {
-            $games[$index[$id]] = $g;
-            $what[] = '#' . $g['id'] . ' ' . $g['title'] . ' (' . implode(', ', $changed) . ')';
-            $taken = src_taken_builds($games);
-        }
-        if ($clash) {
-            $parts = [];
-            foreach ($clash as $b => $other) $parts[] = 'build ' . $b . ' already belongs to #' . $other . ' ' . ($games[$index[(string)$other]]['title'] ?? '');
-            $results[] = ['id' => $id, 'rows' => $rowNos, 'changed' => $changed,
-                'error' => 'not added: ' . implode('; ', $parts) . '. A build belongs to one game: check the archive build id' . ($changed ? ' (the other builds were saved)' : '')];
-            continue;
-        }
+        $games[$index[$id]] = $g;
+        $what[] = '#' . $g['id'] . ' ' . $g['title'] . ' (broken builds off the site)';
         $results[] = ['id' => $id, 'rows' => $rowNos, 'changed' => $changed];
     } catch (Throwable $ex) {
         $results[] = ['id' => $id, 'rows' => $rowNos, 'error' => $ex->getMessage()];

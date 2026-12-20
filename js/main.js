@@ -889,6 +889,94 @@ function initDetailPanelCommon(panel) {
   return { openPanel, closePanel };
 }
 
+/* Like and bookmark in the game pop-up (like js/game.js on the game page) */
+function setPanelAct(btn, on, n, onText, offText) {
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  btn.classList.toggle("is-on", !!on);
+  btn.querySelector("[data-label]").textContent = on ? onText : offText;
+  btn.title = on ? onText : offText;
+  if (typeof n === "number") btn.querySelector("[data-n]").textContent = Math.max(0, n);
+}
+function refreshPanelSocial(social) {
+  const id = social.dataset.game;
+  const like = social.querySelector("[data-panel-like]");
+  const mark = social.querySelector("[data-panel-bookmark]");
+  social.querySelector("[data-panel-hint]").hidden = true;
+  setPanelAct(like, false, gameLikes[id] || 0, "Liked", "Like");
+  setPanelAct(mark, readBookmarks().includes(id), gameBookmarks[id] || 0, "Bookmarked", "Bookmark");
+  fetch("/api/community.php?game=" + encodeURIComponent(id), { credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (!d || social.dataset.game !== id) return; // another game was opened meanwhile
+      setPanelAct(like, d.liked, d.likes, "Liked", "Like");
+      if (typeof d.bookmarks === "number") mark.querySelector("[data-n]").textContent = d.bookmarks;
+    })
+    .catch(() => {});
+}
+function initPanelSocial(social) {
+  const like = social.querySelector("[data-panel-like]");
+  const mark = social.querySelector("[data-panel-bookmark]");
+  const hint = social.querySelector("[data-panel-hint]");
+  // members only: else a line with the way to log in
+  const member = () => pgMe().then((d) => {
+    if (d && d.user && d.user.verified !== false) return true;
+    const next = encodeURIComponent(social.dataset.path || location.pathname);
+    hint.innerHTML = d && d.user
+      ? "Confirm your email address first (see your inbox), then you can like and bookmark games."
+      : `<a href="/login?next=${next}">Log in</a> or <a href="/login?tab=signup&amp;next=${next}">create an account</a> to like and bookmark games.`;
+    hint.hidden = false;
+    return false;
+  });
+  like.addEventListener("click", () => {
+    if (like.disabled) return;
+    const id = social.dataset.game;
+    member().then((ok) => {
+      if (!ok) return;
+      like.disabled = true;
+      const was = like.getAttribute("aria-pressed") === "true";
+      const n = Number(like.querySelector("[data-n]").textContent) || 0;
+      setPanelAct(like, !was, n + (was ? -1 : 1), "Liked", "Like"); // right away; put back if it fails
+      fetch("/api/community.php", {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Requested-With": "pony-games" },
+        body: JSON.stringify({ action: "like", game: id }),
+      })
+        .then((r) => r.json().then((d) => (r.ok ? d : Promise.reject(new Error(d.error || "Something went wrong.")))))
+        .then((d) => {
+          if (social.dataset.game === id) setPanelAct(like, d.liked, d.likes, "Liked", "Like");
+          gameLikes[id] = d.likes;
+        })
+        .catch((err) => {
+          if (social.dataset.game === id) setPanelAct(like, was, n, "Liked", "Like");
+          hint.textContent = err.message; hint.hidden = false;
+        })
+        .finally(() => { like.disabled = false; });
+    });
+  });
+  mark.addEventListener("click", () => {
+    if (mark.disabled) return;
+    const id = social.dataset.game;
+    member().then((ok) => {
+      if (!ok) return;
+      mark.disabled = true;
+      const list = readBookmarks();
+      const on = !list.includes(id);
+      const n = Number(mark.querySelector("[data-n]").textContent) || 0;
+      storeBookmarks(on ? [id, ...list] : list.filter((x) => x !== id));
+      setPanelAct(mark, on, n + (on ? 1 : -1), "Bookmarked", "Bookmark");
+      accountApi({ action: "bookmark", game: id, on })
+        .then(() => { gameBookmarks[id] = Math.max(0, (gameBookmarks[id] || 0) + (on ? 1 : -1)); })
+        .catch((err) => {
+          const back = readBookmarks().filter((x) => x !== id);
+          storeBookmarks(on ? back : [id, ...back]);
+          if (social.dataset.game === id) setPanelAct(mark, !on, n, "Bookmarked", "Bookmark");
+          hint.textContent = err.message || "Could not save that bookmark."; hint.hidden = false;
+        })
+        .finally(() => { mark.disabled = false; });
+    });
+  });
+}
+
 function initGameDetailPanel(options = {}) {
   const panel = document.getElementById("detail-panel");
   if (!panel) return null;
@@ -1048,6 +1136,23 @@ function initGameDetailPanel(options = {}) {
     }
     shareBtn.dataset.shareUrl = gamePath(item);
     shareBtn.dataset.shareTitle = item.title;
+
+    // like and bookmark, the same as on the game page (for members)
+    let social = panel.querySelector(".detail-panel__social");
+    if (!social) {
+      social = document.createElement("div");
+      social.className = "detail-panel__social";
+      social.innerHTML =
+        `<button type="button" class="btn btn--ghost detail-panel__act" data-panel-like aria-pressed="false" title="Like">${HEART_SVG.replace('width="12" height="12"', 'width="16" height="16"')}<span class="visually-hidden" data-label>Like</span><span class="detail-panel__act-n" data-n>0</span></button>` +
+        `<button type="button" class="btn btn--ghost detail-panel__act" data-panel-bookmark aria-pressed="false" title="Bookmark">${BOOKMARK_SVG.replace('width="12" height="12"', 'width="16" height="16"')}<span class="visually-hidden" data-label>Bookmark</span><span class="detail-panel__act-n" data-n>0</span></button>` +
+        `<p class="detail-panel__act-hint" data-panel-hint hidden></p>`;
+      shareBtn.insertAdjacentElement("afterend", social);
+      initPanelSocial(social);
+    }
+    social.dataset.game = item.id != null ? String(item.id) : "";
+    social.dataset.path = gamePath(item);
+    social.hidden = item.id == null;
+    if (item.id != null) refreshPanelSocial(social);
 
     // average review score, links to the reviews on the game page
     let ratingEl = panel.querySelector(".detail-panel__rating");
@@ -1441,7 +1546,9 @@ async function initHome() {
   // The homepage only shows games without warning tags; the games page has the toggles.
   const safeGames = games.filter((g) => !isNsfwItem(g));
   const itemMap = new Map(games.map((g) => [String(g.id), g]));
-  const byNewest = (a, b) => new Date(b.dateAdded) - new Date(a.dateAdded);
+  // newest added first; no date: last; the same day: the higher id (added later) first, like the games list
+  const addedTime = (g) => { const t = new Date(g.dateAdded).getTime(); return Number.isNaN(t) ? 0 : t; };
+  const byNewest = (a, b) => addedTime(b) - addedTime(a) || (Number(b.id) || 0) - (Number(a.id) || 0);
 
   const makers = new Set(games.flatMap(getAuthors).map((a) => a.toLowerCase()));
   const heroCount = document.getElementById("hero-count");
@@ -2469,8 +2576,9 @@ async function initGamesPage() {
       return Number.isNaN(t) ? 0 : t;
     };
     switch (sort) {
-      case "newest":  return sorted.sort((a, b) => parseDateSafe(b.dateAdded) - parseDateSafe(a.dateAdded));
-      case "oldest":  return sorted.sort((a, b) => parseDateSafe(a.dateAdded) - parseDateSafe(b.dateAdded));
+      // the same day: by id (the order they were added), so the list doesn't shift when a game is saved
+      case "newest":  return sorted.sort((a, b) => parseDateSafe(b.dateAdded) - parseDateSafe(a.dateAdded) || (Number(b.id) || 0) - (Number(a.id) || 0));
+      case "oldest":  return sorted.sort((a, b) => parseDateSafe(a.dateAdded) - parseDateSafe(b.dateAdded) || (Number(a.id) || 0) - (Number(b.id) || 0));
       case "az":      return sorted.sort((a, b) => a.title.localeCompare(b.title));
       case "za":      return sorted.sort((a, b) => b.title.localeCompare(a.title));
       case "release-newest": return sorted.sort((a, b) => compareReleaseDates(a, b, -1));
@@ -2489,7 +2597,9 @@ async function initGamesPage() {
       case "rated":
       case "reviewed":
       case "downloaded":
-      case "played": {
+      case "played":
+      case "liked":
+      case "bookmarked": {
         if (!gameRatings) {
           // scores not here yet: sort again as soon as they are
           loadRatings().then(() => applyFilters(false, false));
@@ -2497,6 +2607,12 @@ async function initGamesPage() {
         }
         const count = (g) => (gameRatings[String(g.id)] || [0, 0])[1];
         const newest = (a, b) => parseDateSafe(b.dateAdded) - parseDateSafe(a.dateAdded);
+        if (sort === "liked" || sort === "bookmarked") {
+          // ties: the other one (bookmarks / likes), then downloads, then the newest
+          const [main, other] = sort === "liked" ? [gameLikes, gameBookmarks] : [gameBookmarks, gameLikes];
+          const n = (map, g) => map[String(g.id)] || 0;
+          return sorted.sort((a, b) => n(main, b) - n(main, a) || n(other, b) - n(other, a) || n(gameDownloads, b) - n(gameDownloads, a) || newest(a, b));
+        }
         if (sort === "downloaded" || sort === "played") {
           // ties: the other kind of click, then the newest
           const [main, other] = sort === "played" ? [gamePlays, gameDownloads] : [gameDownloads, gamePlays];

@@ -110,6 +110,8 @@ render_page_start('Games', 'games', 'Browse pony games: fan games, jam entries, 
             <option value="reviewed">Most reviewed</option>
             <option value="downloaded" selected>Most downloaded</option>
             <option value="played">Most played</option>
+            <option value="liked">Most liked</option>
+            <option value="bookmarked">Most bookmarked</option>
             <option value="random">Random</option>
           </select>
           <label for="filter-perpage" class="visually-hidden">Games per page</label>

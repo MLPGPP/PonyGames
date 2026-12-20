@@ -4,6 +4,7 @@
 declare(strict_types=1);
 require __DIR__ . '/../inc/screenshots.php';
 require __DIR__ . '/../inc/admin_ui.php';
+require_once __DIR__ . '/../inc/game_ids.php'; // change, swap and merge ids (exceptions)
 
 $csrf = admin_require();
 
@@ -23,6 +24,117 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         $errors[] = 'Your session expired, please try again.';
     } else {
         try {
+            if (($_POST['do'] ?? '') === 'bulk-delete') {
+                // several games at once out of games.json (e.g. ones that came from the sheet with a wrong id)
+                if (empty($_POST['sure'])) throw new RuntimeException('Tick “I\'m sure” next to “Delete the selected games”.');
+                $pick = array_flip(array_map('strval', (array)($_POST['ids'] ?? [])));
+                if (!$pick) throw new RuntimeException('Select the games to delete first.');
+                $data = load_content('games');
+                $gone = [];
+                $data['games'] = array_values(array_filter($data['games'], function ($g) use ($pick, &$gone) {
+                    if (!isset($pick[(string)$g['id']])) return true;
+                    $gone[] = '#' . $g['id'] . ' ' . $g['title'];
+                    return false;
+                }));
+                if (!$gone) throw new RuntimeException('None of the selected games exist anymore.');
+                // the sheet stays as it is (not marked "Deleted from site"): only when asked
+                if (empty($_POST['mark_sheet'])) $GLOBALS['SKIP_SHEET_SYNC'] = true;
+                save_content('games', $data, 'Deleted ' . count($gone) . ' games: ' . implode('; ', array_slice($gone, 0, 40)) . (count($gone) > 40 ? '…' : ''));
+                // their likes, reviews, counts…: with the id they'd go to a game that gets that id later (from the sheet)
+                if (!empty($_POST['drop_data'])) foreach (array_keys($pick) as $gid) foreach (GAME_ID_TABLES as $t) db()->prepare("DELETE FROM $t WHERE game_id = ?")->execute([(string)$gid]);
+                $_SESSION['admin_flash'] = 'Deleted ' . count($gone) . ' games' . (empty($_POST['mark_sheet']) ? ' (the Google Sheet was left as it is)' : ' (marked “Deleted from site” in the sheet)') . '. A backup of games.json was saved: roll back under Recent changes.';
+                header('Location: games.php' . (($back = http_build_query(array_filter(['q' => $_POST['q'] ?? '', 'status' => $_POST['status'] ?? '']))) ? '?' . $back : '')); exit;
+            }
+            if (in_array($_POST['do'] ?? '', ['id-change', 'id-swap', 'merge'], true)) {
+                // ids by hand: only for exceptions (inc/game_ids.php)
+                if (empty($_POST['sure'])) throw new RuntimeException('Tick “I\'m sure” first.');
+                $do = (string)$_POST['do'];
+                $data = load_content('games');
+                $idx = [];
+                foreach ($data['games'] as $i => $gg) $idx[(string)$gg['id']] = $i;
+                $a = (string)($_POST['id'] ?? '');
+                $b = trim(ltrim((string)($_POST['other'] ?? ''), '#'));
+                if (!isset($idx[$a])) throw new RuntimeException('That game doesn\'t exist anymore.');
+                if (!preg_match('/^\d+$/', $b) || $b === $a) throw new RuntimeException('Give another game id (a number).');
+                // change / swap: the sheet isn't changed (its ids come from the order of the names, they
+                // can't be set); these make the site match the sheet. A merge does go to the sheet (below).
+                if ($do !== 'merge') $GLOBALS['SKIP_SHEET_SYNC'] = true;
+                // what the sheet has under an id (to say if the site matches it now)
+                $sheetSays = function (array $pairs): string {
+                    if (!sheet_sync_enabled()) return '';
+                    try {
+                        require_once __DIR__ . '/../inc/sheet_compare.php';
+                        $ex = sheet_export_cached();
+                    } catch (Throwable $e) {
+                        return ' (Could not check the sheet: ' . $e->getMessage() . '.)';
+                    }
+                    $out = [];
+                    foreach ($pairs as [$sid, $game]) {
+                        $rows = $ex['games'][(string)$sid] ?? null;
+                        $name = $rows ? src_val(sheet_merged_row($rows), 'title') : '';
+                        if (!$rows) $out[] = '#' . $sid . ' is not in the sheet';
+                        elseif (src_same_name($game, $name)) $out[] = '#' . $sid . ' is “' . $name . '” in the sheet too ✓';
+                        else $out[] = '#' . $sid . ' is “' . $name . '” in the sheet, not “' . $game['title'] . '” ✗';
+                    }
+                    return ' Sheet check: ' . implode('; ', $out) . '.';
+                };
+                $ga = $data['games'][$idx[$a]];
+                if ($do === 'id-change') {
+                    if (isset($idx[$b])) throw new RuntimeException('#' . $b . ' is in use by “' . $data['games'][$idx[$b]]['title'] . '”. Swap or merge instead.');
+                    $data['games'][$idx[$a]]['id'] = (int)$b;
+                    save_content('games', $data, 'Changed the id of “' . $ga['title'] . '” from #' . $a . ' to #' . $b);
+                    game_ids_db_move($a, $b);
+                    game_id_move_note($a, $b);
+                    $_SESSION['admin_flash'] = '“' . $ga['title'] . '” is now #' . $b . ' (was #' . $a . '). Its likes, reviews, counts and bookmarks went along; /game/' . $a . ' sends visitors on.'
+                        . $sheetSays([[$b, $ga]]);
+                    header('Location: games.php?id=' . $b); exit;
+                }
+                if (!isset($idx[$b])) throw new RuntimeException('There is no game #' . $b . '.');
+                $gb = $data['games'][$idx[$b]];
+                if ($do === 'id-swap') {
+                    $data['games'][$idx[$a]]['id'] = (int)$b;
+                    $data['games'][$idx[$b]]['id'] = (int)$a;
+                    save_content('games', $data, 'Swapped ids: “' . $ga['title'] . '” #' . $a . ' ↔ “' . $gb['title'] . '” #' . $b);
+                    game_ids_db_swap($a, $b);
+                    game_id_move_note($a, null);
+                    game_id_move_note($b, null);
+                    $_SESSION['admin_flash'] = 'Swapped: “' . $ga['title'] . '” is now #' . $b . ', “' . $gb['title'] . '” is now #' . $a . '. Their likes, reviews and counts went along.'
+                        . $sheetSays([[$b, $ga], [$a, $gb]]);
+                    header('Location: games.php?id=' . $b); exit;
+                }
+                // merge: one game, with the id chosen and per field the info chosen
+                $keepId = (string)($_POST['keep'] ?? $a) === $b ? $b : $a;
+                $goneId = $keepId === $a ? $b : $a;
+                $keepG = $keepId === $a ? $ga : $gb;
+                $goneG = $keepId === $a ? $gb : $ga;
+                // the choice is per game (a / b): turn it into keep / other
+                $how = [];
+                foreach ((array)($_POST['how'] ?? []) as $k => $v) $how[$k] = $v === 'both' ? 'both' : (((string)$v === $keepId) ? 'keep' : 'other');
+                $merged = game_merge($keepG, $goneG, $how);
+                $data['games'][$idx[$keepId]] = $merged;
+                array_splice($data['games'], $idx[$goneId], 1);
+                save_content('games', $data, 'Merged “' . $goneG['title'] . '” #' . $goneId . ' into “' . $merged['title'] . '” #' . $keepId);
+                // the sheet (with the save above: the kept game's new builds get rows below it, the other game's rows
+                // are marked "Deleted from site"): the builds that moved leave the other game's rows (one row stays,
+                // so the ids below don't move)
+                $moved = array_keys(array_intersect_key(src_builds($goneG), src_builds($merged)));
+                if (sheet_sync_enabled()) {
+                    // the versions that went to the kept game leave the other game's rows (archive builds and links)
+                    $movedLinks = array_values(array_intersect_key(src_links($goneG), src_links($merged)));
+                    $rm = array_merge(array_map(fn($bid) => ['build' => (string)$bid, 'remove' => true], $moved),
+                        array_map(fn($l) => ['build' => '', 'link' => $l['link'], 'old_version' => $l['version'], 'remove' => true], $movedLinks));
+                    sheet_push_queue([
+                        'changes' => $rm ? [['id' => $goneId, 'title' => src_sheet_name($goneG), 'set' => ['_builds' => ['mode' => 'builds', 'builds' => $rm]]]] : [],
+                        // its rows get "[Merged into #<kept id> on the site, date]" in "additional information"
+                        'deletes' => [['id' => $goneId, 'title' => src_sheet_name($goneG), 'merged_into' => $keepId]],
+                    ]);
+                }
+                game_ids_db_move($goneId, $keepId);
+                game_id_move_note($goneId, $keepId);
+                $_SESSION['admin_flash'] = 'Merged #' . $goneId . ' into #' . $keepId . ' “' . $merged['title'] . '”. Likes, reviews, counts and bookmarks of #' . $goneId . ' were added to it; /game/' . $goneId . ' sends visitors on.'
+                    . (sheet_sync_enabled() ? ' In the sheet: the builds go to #' . $keepId . ', and the rows of #' . $goneId . ' are marked “Deleted from site” (only where the name there is “' . $goneG['title'] . '”: see Admin → Log).' : '');
+                header('Location: games.php?id=' . $keepId); exit;
+            }
             if (($_POST['do'] ?? '') === 'bulk-visibility') {
                 // several games at once: on the site / archive only / hidden to check
                 $v = (string)($_POST['visibility'] ?? '');
@@ -225,14 +337,21 @@ if ($editing):
 <?php
   // a draft of an open submission ("Edit before publishing" on the submission): say so, with the way back
   $draftOf = null;
+  $draftFiles = [];
   if (!$isNew && $g['id'] !== null) {
       $st = db()->query("SELECT id, data FROM submissions WHERE status = 'open' AND kind = 'game'");
-      foreach ($st as $sr) { $sdx = json_decode((string)$sr['data'], true); if ((string)($sdx['draft']['game'] ?? '') === (string)$g['id']) { $draftOf = (int)$sr['id']; break; } }
+      foreach ($st as $sr) { $sdx = json_decode((string)$sr['data'], true); if ((string)($sdx['draft']['game'] ?? '') === (string)$g['id']) { $draftOf = (int)$sr['id']; $draftFiles = (array)($sdx['files'] ?? []); break; } }
   }
   if ($draftOf): ?>
   <p class="flash">Draft from <strong>submission #<?= $draftOf ?></strong>: change what you like, upload builds and save. It stays hidden until you accept the submission. <a href="./?view=submission&amp;id=<?= $draftOf ?>">Back to the submission to accept it →</a></p>
+<?php foreach ($draftFiles as $f): // the delete buttons of the waiting files (below, in the downloads) belong to these forms ?>
+  <form method="post" action="./" id="subfile-<?= h((string)$f['token']) ?>" hidden><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= $draftOf ?>"><input type="hidden" name="token" value="<?= h((string)$f['token']) ?>"><input type="hidden" name="back" value="games.php?id=<?= h(rawurlencode((string)$g['id'])) ?>"><input type="hidden" name="do" value="sub-file-delete"></form>
+<?php endforeach ?>
 <?php endif ?>
   <h2><?= $isNew ? 'New game' : 'Edit game #' . h((string)$g['id']) ?></h2>
+<?php if ($isNew && sheet_sync_enabled()): ?>
+  <p class="flash">Is the game already in the Google Sheet? Then <a href="sheet.php?compare=missing">add it from the sheet</a> (games only in the sheet, the newest on top): it keeps the sheet's id and info. Here below, a new game gets the next new id and goes to the bottom of the sheet.</p>
+<?php endif ?>
 
   <form method="post" enctype="multipart/form-data" class="editor">
     <input type="hidden" name="csrf" value="<?= h($csrf) ?>">
@@ -331,17 +450,33 @@ if ($editing):
       $builds = fb_enabled() && !$isNew;
       $canRemoveBuilds = admin_can_manage_accounts();
 ?>
-      <h3>Downloads &amp; play links</h3>
+      <h3>Downloads &amp; play links<?php if (!$isNew && sheet_sync_enabled()): ?> <a class="button small" href="sheet.php?compare=versions&amp;game=<?= h((string)$g['id']) ?>" data-busy="Getting the sheet…">＋ Add versions from the sheet</a> <a class="button small" href="sheet.php?compare=versions-sheet&amp;game=<?= h((string)$g['id']) ?>" data-busy="Getting the sheet…">⇢ Send missing versions to the sheet</a><?php endif ?></h3>
       <p class="muted">For a build in the archive, fill in its <strong>build id</strong> (the “archive build id” of the sheet) and leave the link empty: the games.mare.by link and the mirrors are made from it, and the build goes to the sheet. For Flash, a “Play” row with a flash.mare.by link gets the same id.</p>
 <?php if ($builds): ?>
       <p class="muted">“Upload build” puts a file on the archive's file server (<?= h(parse_url(env('FILEBROWSER_URL'), PHP_URL_HOST) ?: '') ?>) with the next free build id and its MD5, and fills in the row. Save the game afterwards. In a row that already has a build id, the upload replaces that build's file (same id and folder; the old file is deleted once the new one is complete). For a new version with its own id, add a row with ＋ first. Only “Remove build” retires a build and its id. Big files go up in pieces; keep this page open until it says done.</p>
 <?php elseif (!$isNew): ?>
       <p class="muted">Uploading builds isn't set up (FILEBROWSER_URL and FILEBROWSER_TOKEN in .env).</p>
 <?php endif ?>
+<?php if (!empty($draftOf) && $draftFiles): ?>
+      <div class="draft-files">
+        <h4>Game files sent with submission #<?= (int)$draftOf ?> <span class="muted">(waiting, not in the archive yet)</span></h4>
+        <p class="muted">These get their build ids, and become downloads of this game, when you accept the submission (with “put the game files in the archive” ticked). Download one to check it, or delete it if it shouldn't go in.</p>
+        <table class="list">
+          <tr><th>File</th><th>Size</th><th>Platform</th><th>Version</th><th>MD5</th><th></th></tr>
+<?php foreach ($draftFiles as $f): ?>
+          <tr><td><a href="sub-file.php?sub=<?= (int)$draftOf ?>&amp;token=<?= h((string)$f['token']) ?>" title="Download it to check it"><?= h((string)$f['name']) ?></a></td>
+            <td class="nowrap"><?= h(number_format((int)($f['size'] ?? 0) / 1048576, 1)) ?> MB</td><td><?= h(($f['label'] ?? '') !== '' ? $f['label'] : '—') ?></td><td><?= h(($f['version'] ?? '') !== '' ? $f['version'] : '—') ?></td><td><code><?= h((string)($f['md5'] ?? '')) ?></code></td>
+            <td class="nowrap"><a class="button small" href="sub-file.php?sub=<?= (int)$draftOf ?>&amp;token=<?= h((string)$f['token']) ?>">Download</a>
+              <button type="submit" class="small danger" form="subfile-<?= h((string)$f['token']) ?>" data-confirm="Delete <?= h((string)$f['name']) ?> from the waiting folder? (Save your changes to this game first.)">Delete</button></td></tr>
+<?php endforeach ?>
+        </table>
+      </div>
+<?php endif ?>
+      <datalist id="dl-platforms"><?php foreach (GAME_DOWNLOAD_LABELS as $pl): ?><option value="<?= h($pl) ?>"><?php endforeach ?></datalist>
       <div class="rows" data-rows="dl" data-builds-game="<?= h((string)($g['id'] ?? '')) ?>" data-csrf="<?= h($csrf) ?>">
         <?php foreach ($downloads as $d): ?>
         <div class="dlrow">
-          <input name="dl_label[]" value="<?= h((string)($d['label'] ?? '')) ?>" placeholder="Label (Windows, Web…)">
+          <input name="dl_label[]" value="<?= h((string)($d['label'] ?? '')) ?>" placeholder="Platform (pick or type)" list="dl-platforms" title="The platform: pick one from the list (these go to the sheet as they are), or type your own">
           <input name="dl_version[]" value="<?= h((string)($d['version'] ?? '')) ?>" placeholder="Version">
           <input name="dl_build[]" value="<?= h(preg_match('#^https?://(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $bm) ? $bm[1] : '') ?>" placeholder="Build id" inputmode="numeric" pattern="\d*" title="Archive build id (as in the sheet): fills in the games.mare.by link and its mirrors">
           <input name="dl_url[]" value="<?= h((string)($d['url'] ?? '')) ?>" placeholder="https://" class="url">
@@ -349,6 +484,12 @@ if ($editing):
           <select name="dl_type[]"><?php foreach (['' => 'auto', 'download' => 'download', 'web' => 'play (web)', 'source' => 'author site'] as $k => $l): ?><option value="<?= $k ?>"<?= ($d['type'] ?? '') === $k ? ' selected' : '' ?>><?= $l ?></option><?php endforeach ?></select>
           <textarea name="dl_mirrors[]" rows="2" placeholder="Mirrors: label | url, one per line"><?= h(implode("\n", array_map(fn($m) => ($m['label'] ?? '') . ' | ' . ($m['url'] ?? ''), (array)($d['mirrors'] ?? [])))) ?></textarea>
           <button type="button" class="small" data-remove-row>remove</button>
+          <div class="dlrow__meta">
+            <select name="dl_status[]" title="Status of this version (the sheet's &quot;status&quot;)"><option value="">Status…</option><?php foreach (VERSION_STATUSES as $k => $l): ?><option value="<?= h($k) ?>"<?= ($d['status'] ?? '') === $k ? ' selected' : '' ?>><?= h($l) ?></option><?php endforeach ?></select>
+            <input name="dl_released[]" value="<?= h((string)($d['released'] ?? '')) ?>" placeholder="Release date" pattern="\d{4}(-\d{2}(-\d{2})?)?" title="Release date of this version: 2019, 2019-05 or 2019-05-01">
+            <select name="dl_age[]" title="Age restriction of this version"><option value="">Age…</option><?php foreach (array_unique(array_merge(VERSION_AGES, array_filter([(string)($d['age'] ?? '')]))) as $a): ?><option<?= ($d['age'] ?? '') === $a ? ' selected' : '' ?>><?= h($a) ?></option><?php endforeach ?></select>
+            <input name="dl_author[]" value="<?= h(implode(', ', (array)($d['author'] ?? []))) ?>" placeholder="Creator(s) / publisher, comma between" class="url" title="Who made this version (the sheet's &quot;creator(s) \ publisher&quot;)">
+          </div>
           <div class="dlrow__build">
             <input type="hidden" name="dl_md5[]" value="<?= h((string)($d['md5'] ?? '')) ?>">
             <select name="dl_show[]" title="Hidden: the download stays here and in the archive, but isn't shown on the site"><option value="">On the site</option><option value="hidden"<?= !empty($d['hidden']) ? ' selected' : '' ?>>Hidden</option></select>
@@ -365,12 +506,18 @@ if ($editing):
       </div>
       <button type="button" data-add-row="dl">＋ Download / play link</button>
       <template data-template="dl"><div class="dlrow">
-        <input name="dl_label[]" placeholder="Label (Windows, Web…)"><input name="dl_version[]" placeholder="Version">
+        <input name="dl_label[]" placeholder="Platform (pick or type)" list="dl-platforms" title="The platform: pick one from the list (these go to the sheet as they are), or type your own"><input name="dl_version[]" placeholder="Version">
         <input name="dl_build[]" placeholder="Build id" inputmode="numeric" pattern="\d*" title="Archive build id (as in the sheet): fills in the games.mare.by link and its mirrors">
         <input name="dl_url[]" placeholder="https://" class="url"><input name="dl_button[]" placeholder="Button text">
         <select name="dl_type[]"><option value="">auto</option><option value="download">download</option><option value="web">play (web)</option><option value="source">author site</option></select>
         <textarea name="dl_mirrors[]" rows="2" placeholder="Mirrors: label | url, one per line"></textarea>
         <button type="button" class="small" data-remove-row>remove</button>
+        <div class="dlrow__meta">
+          <select name="dl_status[]" title="Status of this version (the sheet's &quot;status&quot;)"><option value="">Status…</option><?php foreach (VERSION_STATUSES as $k => $l): ?><option value="<?= h($k) ?>"><?= h($l) ?></option><?php endforeach ?></select>
+          <input name="dl_released[]" placeholder="Release date" pattern="\d{4}(-\d{2}(-\d{2})?)?" title="Release date of this version: 2019, 2019-05 or 2019-05-01">
+          <select name="dl_age[]" title="Age restriction of this version"><option value="">Age…</option><?php foreach (VERSION_AGES as $a): ?><option><?= h($a) ?></option><?php endforeach ?></select>
+          <input name="dl_author[]" placeholder="Creator(s) / publisher, comma between" class="url" title="Who made this version (the sheet's &quot;creator(s) \ publisher&quot;)">
+        </div>
         <div class="dlrow__build">
           <input type="hidden" name="dl_md5[]" value="">
           <select name="dl_show[]" title="Hidden: the download stays here and in the archive, but isn't shown on the site"><option value="">On the site</option><option value="hidden">Hidden</option></select>
@@ -439,6 +586,53 @@ if ($editing):
       <div><button>Save JSON</button></div>
     </form>
   </details>
+<?php $mergeWith = isset($_GET['merge']) ? (all_games()[trim(ltrim((string)$_GET['merge'], '#'))] ?? null) : null; ?>
+  <details class="panel danger-zone" id="ids"<?= isset($_GET['merge']) ? ' open' : '' ?>>
+    <summary><strong>Id: change, swap or merge</strong> <span class="muted">only for exceptions</span></summary>
+    <p class="muted">Normally a game keeps its id: the Google Sheet numbers the games (by the order of their names), and the site follows it. Use these only to repair, e.g. when a game came in with a wrong id or twice. Likes, reviews, discussion, counts, bookmarks and waiting corrections go along with the game. The pictures stay where they are (their paths don't change).</p>
+    <p class="muted"><strong>The sheet:</strong> an id in the sheet comes from where the name is in “source”, so it can't be set from here. Change or swap makes the <em>site</em> match the sheet: pick the id the sheet has for this game (after it, you see what the sheet has under that id). A merge does go to the sheet: the builds go to the game that stays, the other game's rows are marked “Deleted from site” (one row stays, so the ids below don't move).</p>
+    <form method="post" class="row">
+      <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= h((string)$g['id']) ?>">
+      <label>Other id <input name="other" inputmode="numeric" pattern="#?\d+" size="7" required value="<?= h((string)($mergeWith['id'] ?? '')) ?>"></label>
+      <label class="check"><input type="checkbox" name="sure" value="1" required> I'm sure</label>
+      <button name="do" value="id-change" title="This game gets that id (it has to be free)">Change the id to it</button>
+      <button name="do" value="id-swap" title="This game and that game trade ids">Swap ids with it</button>
+    </form>
+    <form method="get" class="row">
+      <input type="hidden" name="id" value="<?= h((string)$g['id']) ?>">
+      <label>Merge with game <input name="merge" inputmode="numeric" pattern="#?\d+" size="7" required value="<?= h((string)($mergeWith['id'] ?? '')) ?>"></label>
+      <button title="Two games (duplicates) become one: you choose the id and the info first">Merge…</button>
+    </form>
+<?php if ($mergeWith && (string)$mergeWith['id'] !== (string)$g['id']): $A = $g; $B = $mergeWith; ?>
+    <h3 id="merge">Merge #<?= h((string)$A['id']) ?> “<?= h($A['title']) ?>” and #<?= h((string)$B['id']) ?> “<?= h($B['title']) ?>”</h3>
+    <form method="post" class="stack">
+      <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= h((string)$A['id']) ?>"><input type="hidden" name="other" value="<?= h((string)$B['id']) ?>">
+      <p>Keep the id: <label class="check"><input type="radio" name="keep" value="<?= h((string)$A['id']) ?>" checked> #<?= h((string)$A['id']) ?></label>
+        <label class="check"><input type="radio" name="keep" value="<?= h((string)$B['id']) ?>"> #<?= h((string)$B['id']) ?></label>
+        <span class="muted">(the id that is right in the sheet; the other one goes, and its address sends visitors on)</span></p>
+      <table class="diff">
+        <tr><th>Field</th><th>#<?= h((string)$A['id']) ?></th><th>#<?= h((string)$B['id']) ?></th><th>Take</th></tr>
+<?php foreach (GAME_MERGE_FIELDS as $k => [$label, $isList]):
+        $ta = game_merge_text($A, $k); $tb = game_merge_text($B, $k);
+        if ($ta === '' && $tb === '') continue;
+        $same = $ta === $tb;
+        $def = $same ? (string)$A['id'] : ($ta === '' ? (string)$B['id'] : ($isList && $tb !== '' && in_array($k, ['downloads', 'author', 'tags', 'characters', 'platforms', 'socials', 'videos'], true) ? 'both' : (string)$A['id'])); ?>
+        <tr><td><strong><?= h($label) ?></strong></td><td class="body old"><?= nl2br(h($ta)) ?></td><td class="body new"><?= nl2br(h($tb)) ?></td>
+          <td class="nowrap"><?php if ($same): ?><span class="muted">the same</span><input type="hidden" name="how[<?= h($k) ?>]" value="<?= h((string)$A['id']) ?>"><?php else: ?>
+            <label class="check"><input type="radio" name="how[<?= h($k) ?>]" value="<?= h((string)$A['id']) ?>"<?= $def === (string)$A['id'] ? ' checked' : '' ?>> #<?= h((string)$A['id']) ?></label>
+            <label class="check"><input type="radio" name="how[<?= h($k) ?>]" value="<?= h((string)$B['id']) ?>"<?= $def === (string)$B['id'] ? ' checked' : '' ?>> #<?= h((string)$B['id']) ?></label>
+            <?php if ($isList): ?><label class="check"><input type="radio" name="how[<?= h($k) ?>]" value="both"<?= $def === 'both' ? ' checked' : '' ?>> both</label><?php endif ?>
+          <?php endif ?></td></tr>
+<?php endforeach ?>
+      </table>
+      <p class="muted">Builds in the trash of either game are kept. Visibility, the picture folder and anything not in the list come from the game whose id is kept.</p>
+      <label class="check"><input type="checkbox" name="sure" value="1" required> I'm sure</label>
+      <div class="row"><button class="primary" name="do" value="merge">Merge into one game</button> <a href="games.php?id=<?= h((string)$g['id']) ?>">cancel</a></div>
+    </form>
+<?php elseif (isset($_GET['merge']) && trim((string)$_GET['merge']) !== ''): ?>
+    <p class="flash flash--error">There is no other game #<?= h((string)$_GET['merge']) ?> to merge with.</p>
+<?php endif ?>
+  </details>
   <details class="panel danger-zone">
     <summary><strong>Delete this game</strong></summary>
     <form method="post" class="stack">
@@ -497,7 +691,7 @@ if ($editing):
 <?php if ($copyTab !== ''): ?>    <button class="small" title="Rewrites the tab “<?= h($copyTab) ?>” with the whole list">Sync now</button>
 <?php endif ?>
   </form>
-  <p class="sheet-sync"><span class="muted">Sync with “source” either way, with a preview first (also games only in the sheet, and different descriptions):</span> <a class="button small" href="sheet.php">Compare with the sheet</a></p>
+  <p class="sheet-sync"><a class="button small" href="sheet.php">Google Sheet tool</a> <span class="muted">games and versions only in the sheet or only on the site, differences, and problems to fix</span></p>
 <?php endif ?>
   <form method="post" id="bulk" class="bulk-bar">
     <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="bulk-visibility">
@@ -510,6 +704,13 @@ if ($editing):
     <button class="small" name="visibility" value="site">Put on the site</button>
     <button class="small" name="visibility" value="archive">Archive only</button>
     <button class="small" name="visibility" value="review">Hidden, to check</button>
+    <details class="bulk-delete"><summary class="small">Delete…</summary>
+      <span class="muted">The selected games go out of games.json (a backup is made).</span>
+      <label class="check"><input type="checkbox" name="drop_data" value="1" checked> also their likes, reviews, counts and bookmarks <span class="muted">(else a game that gets the id later inherits them)</span></label>
+      <label class="check"><input type="checkbox" name="mark_sheet" value="1" checked> mark them “Deleted from site” in the Google Sheet <span class="muted">(only rows with the same name get it, so a game with a wrong id leaves the other game's rows alone; off: the sheet stays as it is)</span></label>
+      <label class="check"><input type="checkbox" name="sure" value="1"> I'm sure</label>
+      <button class="small danger" name="do" value="bulk-delete">Delete the selected games</button>
+    </details>
   </form>
   <table class="list">
     <tr><th></th><th></th><th>#</th><th>Title</th><th>Made by</th><th>Status</th><th>Added</th><th></th></tr>

@@ -9,6 +9,27 @@ declare(strict_types=1);
 require __DIR__ . '/../inc/content.php'; // accounts, submissions, games/resources editing (doesn't start the visitor session)
 require_once __DIR__ . '/../inc/screenshots.php';
 require_once __DIR__ . '/../inc/mod_submissions.php'; // pony mods and corrections to them
+require_once __DIR__ . '/../inc/sub_match.php'; // a new game that is already on the site or in the sheet
+require_once __DIR__ . '/../inc/submit_builds.php'; // game files sent with a submission (waiting on the file server)
+
+/**
+ * The game files of a submission into the archive (each gets the next build id), as downloads of $g,
+ * when "files_to_archive" is ticked. The submission then remembers they're done. Returns the game.
+ */
+function admin_sub_files(array $g, int $subId, array $games, string &$note): array
+{
+    $st = db()->prepare('SELECT data FROM submissions WHERE id = ?');
+    $st->execute([$subId]);
+    $sd = json_decode((string)$st->fetchColumn(), true) ?: [];
+    $files = (array)($sd['files'] ?? []);
+    if (!$files || empty($_POST['files_to_archive'])) return $g;
+    [$g, $notes] = submission_add_builds($g, $files, $games);
+    $sd['filesArchived'] = $notes;
+    unset($sd['files']);
+    db()->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sd, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $subId]);
+    $note .= ' Game files: ' . implode('; ', $notes) . '.';
+    return $g;
+}
 require __DIR__ . '/../inc/admin_ui.php';
 
 header('X-Robots-Tag: noindex, nofollow');
@@ -157,6 +178,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                             $newId = next_game_id($content['games']);
                             $paths = publish_submission_images($sd['images'] ?? [], 's/' . $newId, 0);
                             $g = set_game_visibility(build_game_json($sd['values'] ?? [], null, $newId, $paths), 'review');
+                            // (game files sent with it keep waiting: they get their build ids when the submission is accepted)
                             $content['games'][] = $g;
                             save_content('games', $content, 'Draft from submission #' . $id . ' as game #' . $newId . ' ' . $g['title'] . ' (hidden)');
                             $draftId = (string)$newId;
@@ -169,8 +191,82 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 // what was chosen for the sender (stars, badge, message) waits for the accept
                 $sd['draft'] = [$dWord => $draftId, 'stars' => max(0, min(20, (int)($_POST['stars'] ?? 0))), 'badge' => (string)($_POST['badge'] ?? ''), 'reply' => mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500)];
                 $pdo->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sd, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]);
-                $_SESSION['admin_flash'] = 'Draft ' . $dWord . ' #' . $draftId . ' made (hidden). Edit it, upload builds, and save; then accept the submission to put it on the site.';
+                $_SESSION['admin_flash'] = 'Draft ' . $dWord . ' #' . $draftId . ' made (hidden). Edit it, upload builds, and save; then accept the submission to put it on the site.'
+                    . (!empty($sd['files']) ? ' The ' . count($sd['files']) . ' game file(s) sent with it get their build ids when you accept the submission.' : '');
                 header('Location: ' . ($isModDraft ? 'mods' : 'games') . '.php?id=' . urlencode($draftId) . '&sub=' . $id); exit;
+            case 'sub-file-delete':
+                // one waiting game file of a submission: deleted from the file server
+                $st = $pdo->prepare('SELECT data FROM submissions WHERE id = ?');
+                $st->execute([$id]);
+                $sdF = json_decode((string)$st->fetchColumn(), true) ?: [];
+                $tok = (string)($_POST['token'] ?? '');
+                $keep = [];
+                $gone = null;
+                foreach ((array)($sdF['files'] ?? []) as $f) { if ((string)$f['token'] === $tok) $gone = $f; else $keep[] = $f; }
+                if ($gone) {
+                    submission_delete_builds([$gone]);
+                    if ($keep) $sdF['files'] = $keep; else unset($sdF['files']);
+                    $sdF['filesDeleted'] = (int)($sdF['filesDeleted'] ?? 0) + 1;
+                    $pdo->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sdF, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]);
+                    $_SESSION['admin_flash'] = 'Deleted ' . $gone['name'] . ' from the waiting folder.';
+                }
+                // from the draft's editor: back there
+                $back = (string)($_POST['back'] ?? '');
+                header('Location: ' . (preg_match('#^games\.php\?id=[\w%-]+$#', $back) ? $back : './?view=submission&id=' . $id)); exit;
+            case 'sub-into':
+                // a new game that is on the site already: it becomes a correction of that game,
+                // with the chosen fields (then it's reviewed and accepted like any correction)
+                $st = $pdo->prepare('SELECT * FROM submissions WHERE id = ?');
+                $st->execute([$id]);
+                $sub = $st->fetch();
+                $into = (string)($_POST['into'] ?? '');
+                $base = all_games()[$into] ?? null;
+                if (!$sub || $sub['kind'] !== 'game' || $sub['status'] !== 'open' || !$base) { $_SESSION['admin_flash'] = 'That can\'t be done (anymore).'; break; }
+                $sd = json_decode($sub['data'], true) ?: [];
+                [$changes, $addLinks] = submission_into_changes((array)($sd['values'] ?? []), $base, (array)($_POST['how'] ?? []));
+                $new = ['changes' => $changes, 'addLinks' => $addLinks, 'images' => !empty($_POST['pictures']) ? (array)($sd['images'] ?? []) : [],
+                    'imageUrls' => (array)($sd['imageUrls'] ?? []), 'wasNewGame' => $sd['values'] ?? []] + (!empty($sd['files']) ? ['files' => $sd['files']] : []);
+                if (!$changes && !$addLinks && !$new['images']) { $_SESSION['admin_flash'] = 'Nothing chosen to take over: pick at least one field (replace or add), or the pictures.'; header('Location: ./?view=submission&id=' . $id . '&into=' . urlencode($into) . '#into'); exit; }
+                // pictures not taken over stay in the uploads until the submission is deleted
+                $pdo->prepare("UPDATE submissions SET kind = 'edit', game_id = ?, data = ? WHERE id = ?")
+                    ->execute([$into, json_encode($new, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]);
+                $_SESSION['admin_flash'] = 'This submission is now a correction of #' . $into . ' ' . $base['title'] . '. Check the changes below and accept it to put them on the site.';
+                header('Location: ./?view=submission&id=' . $id); exit;
+            case 'sub-sheet':
+                // a new game that is in the Google Sheet but not on the site: made with the sheet's id,
+                // with per field the sheet's or the submission's info, as a hidden draft (like "Edit before publishing")
+                require_once __DIR__ . '/../inc/sheet_compare.php';
+                $st = $pdo->prepare('SELECT * FROM submissions WHERE id = ?');
+                $st->execute([$id]);
+                $sub = $st->fetch();
+                $sheetId = (string)($_POST['sheet_id'] ?? '');
+                if (!$sub || $sub['kind'] !== 'game' || $sub['status'] !== 'open' || !preg_match('/^\d+$/', $sheetId)) { $_SESSION['admin_flash'] = 'That can\'t be done (anymore).'; break; }
+                try {
+                    if (isset(all_games()[$sheetId])) throw new RuntimeException('#' . $sheetId . ' is on the site already');
+                    $export = sheet_export_cached();
+                    $rows = $export['games'][$sheetId] ?? null;
+                    if (!$rows) throw new RuntimeException('#' . $sheetId . ' is not in the sheet (anymore)');
+                    $sd = json_decode($sub['data'], true) ?: [];
+                    $content = load_content('games');
+                    $sheetGame = src_new_game((int)$sheetId, $rows, src_vocab($content['games']));
+                    $paths = !empty($_POST['pictures']) ? publish_submission_images($sd['images'] ?? [], 's/' . $sheetId, 0) : [];
+                    $subGame = build_game_json($sd['values'] ?? [], null, (int)$sheetId, $paths);
+                    $g = sub_pick_from_sheet($sheetGame, $subGame, (array)($_POST['how'] ?? []));
+                    $fileNote = !empty($sd['files']) ? ' The game files get their build ids when you accept the submission.' : '';
+                    if ($paths) { $g['thumbnail'] = $paths[0]; $g['screenshots'] = array_slice($paths, 1); }
+                    $g['id'] = (int)$sheetId;
+                    $g = set_game_visibility($g, 'review');
+                    $content['games'][] = $g;
+                    $GLOBALS['SKIP_SHEET_SYNC'] = true; // the sheet has it already
+                    save_content('games', $content, 'Draft from submission #' . $id . ' as game #' . $sheetId . ' ' . $g['title'] . ' (the sheet\'s id, hidden)');
+                    $sd['draft'] = ['game' => $sheetId, 'stars' => max(0, min(20, (int)($_POST['stars'] ?? 1))), 'badge' => (string)($_POST['badge'] ?? ''), 'reply' => ''];
+                    $pdo->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sd, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]);
+                    $_SESSION['admin_flash'] = 'Made game #' . $sheetId . ' (the sheet\'s id) from the sheet and the submission, hidden. Check it, then accept the submission to put it on the site.' . $fileNote;
+                    header('Location: games.php?id=' . urlencode($sheetId) . '&sub=' . $id); exit;
+                } catch (Throwable $e) {
+                    $_SESSION['admin_flash'] = 'Could not make it: ' . $e->getMessage() . '. Nothing was changed.';
+                    header('Location: ./?view=submission&id=' . $id); exit;
+                }
             case 'sub-accept':
             case 'sub-reject':
                 $st = $pdo->prepare('SELECT * FROM submissions WHERE id = ?');
@@ -207,9 +303,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         // edited first as a draft (sub-draft): that game is the one
                         $newId = (int)$draftId;
                         $content = load_content('games');
+                        $filesAdded = false;
                         foreach ($content['games'] as &$dg) {
                             if ((string)$dg['id'] !== $draftId) continue;
+                            if ($accepted && !empty($sdDraft['files']) && !empty($_POST['files_to_archive'])) {
+                                $dg = admin_sub_files($dg, $id, $content['games'], $pubNote);
+                                $filesAdded = true;
+                            }
                             if ($accepted && !empty($_POST['publish'])) {
+                                foreach ($content['games'] as $og) {
+                                    if ($og && (string)$og['id'] !== $draftId && title_same((string)$og['title'], (string)$dg['title'])) {
+                                        $_SESSION['admin_flash'] = 'Not accepted: game #' . $og['id'] . ' on the site has exactly the same name as the draft #' . $draftId . '. Change the name of one of them first, or merge them (Admin → Games → the game → Merge).';
+                                        header('Location: ./?view=submission&id=' . $id); exit;
+                                    }
+                                }
                                 $dg = set_game_visibility($dg, 'site');
                                 $published = (string)$dg['title'];
                             } elseif (!$accepted && !empty($_POST['drop_draft'])) {
@@ -218,8 +325,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         }
                         unset($dg);
                         $content['games'] = array_values(array_filter($content['games']));
-                        if ($published !== '' || (!$accepted && !empty($_POST['drop_draft']))) {
-                            save_content('games', $content, ($accepted ? 'Published' : 'Deleted the draft of') . ' submission #' . $id . ' (game #' . $draftId . ')');
+                        if ($published !== '' || $filesAdded || (!$accepted && !empty($_POST['drop_draft']))) {
+                            save_content('games', $content, ($accepted ? ($published !== '' ? 'Published' : 'Accepted') : 'Deleted the draft of') . ' submission #' . $id . ' (game #' . $draftId . ')' . ($filesAdded ? ' with its game files' : ''));
                         }
                     } elseif ($accepted && !empty($_POST['publish'])) {
                         // put it straight into games.json (with the pictures in s/<id>/)
@@ -273,16 +380,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                                     $missing = 0;
                                     $items = submission_shot_items($base, $sd['shots'], $missing);
                                     if (!$items) throw new RuntimeException('none of the suggested pictures can be found anymore');
-                                    $g = build_game_json($sd['changes'] ?? [], $base);
+                                    $g = game_add_links(build_game_json($sd['changes'] ?? [], $base), (array)($sd['addLinks'] ?? []));
+                                    $g = admin_sub_files($g, $id, $content['games'], $pubNote);
                                     [$g['thumbnail'], $g['screenshots'], $sb] = save_game_shots($base, $items, shot_folder_users($content['games']));
                                     $content['games'][$idx] = $g;
                                     save_content('games', $content, $what . ' (pictures)', [$sb]);
-                                    if ($missing) $pubNote = " Note: $missing of the suggested pictures didn't exist anymore and were left out.";
+                                    if ($missing) $pubNote .= " Note: $missing of the suggested pictures didn't exist anymore and were left out.";
                                 } else {
                                     // older corrections: new pictures are added at the end
                                     $start = count($base['screenshots'] ?? []) + 1;
                                     $paths = publish_submission_images($sd['images'] ?? [], game_image_folder($base), $start);
-                                    $content['games'][$idx] = build_game_json($sd['changes'] ?? [], $base, null, $paths);
+                                    $content['games'][$idx] = admin_sub_files(game_add_links(build_game_json($sd['changes'] ?? [], $base, null, $paths), (array)($sd['addLinks'] ?? [])), $id, $content['games'], $pubNote);
                                     save_content('games', $content, $what);
                                 }
                             } elseif ($sub['kind'] === 'resource') {
@@ -296,9 +404,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                                 $published = $item['name'];
                                 save_content('resources', refresh_resource_lists($res), 'Published submission #' . $id . ' as resource #' . $newRes . ' ' . $item['name']);
                             } else {
+                                foreach ($content['games'] as $og) {
+                                    if (title_same((string)$og['title'], (string)($sd['values']['title'] ?? ''))) {
+                                        throw new RuntimeException('a game with exactly this name is on the site already (#' . $og['id'] . '). Make it a correction of that game ("Already on the site?"), or change the name first ("Edit before publishing")');
+                                    }
+                                }
                                 $newId = next_game_id($content['games']);
                                 $paths = publish_submission_images($sd['images'] ?? [], 's/' . $newId, 0);
                                 $g = build_game_json($sd['values'] ?? [], null, $newId, $paths);
+                                $g = admin_sub_files($g, $id, $content['games'], $pubNote);
                                 $content['games'][] = $g;
                                 $published = $g['title'];
                                 save_content('games', $content, 'Published submission #' . $id . ' as game #' . $newId . ' ' . $g['title']);
@@ -307,6 +421,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                             $_SESSION['admin_flash'] = 'Could not publish: ' . $e->getMessage() . '. Nothing was changed.';
                             header('Location: ./?view=submission&id=' . $id); exit;
                         }
+                    }
+                    if (!$accepted) {
+                        // rejected: the game files waiting on the file server go
+                        $sdR = json_decode((string)$pdo->query('SELECT data FROM submissions WHERE id = ' . (int)$id)->fetchColumn(), true) ?: [];
+                        if (!empty($sdR['files'])) { submission_delete_builds($sdR['files']); $sdR['filesDeleted'] = count($sdR['files']); unset($sdR['files']); $pdo->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sdR, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]); }
                     }
                     $pdo->prepare('UPDATE submissions SET status = ?, reply = ?, reviewed_at = ? WHERE id = ?')
                         ->execute([$accepted ? 'accepted' : 'rejected', mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500), time(), $id]);
@@ -383,7 +502,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             case 'sub-delete':
                 $st = $pdo->prepare('SELECT data FROM submissions WHERE id = ?');
                 $st->execute([$id]);
-                foreach ((json_decode((string)$st->fetchColumn(), true)['images'] ?? []) as $f) {
+                $sdDel = json_decode((string)$st->fetchColumn(), true) ?: [];
+                submission_delete_builds((array)($sdDel['files'] ?? [])); // game files still waiting
+                foreach (($sdDel['images'] ?? []) as $f) {
                     if (preg_match('/^[a-f0-9]{24}\.(jpg|png|webp|gif)$/', $f)) @unlink(uploads_dir() . '/' . $f);
                 }
                 $pdo->prepare('DELETE FROM submissions WHERE id = ?')->execute([$id]);
@@ -747,6 +868,167 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
       <?php endif ?>
     </div>
 
+<?php if (!empty($d['files']) || !empty($d['filesArchived']) || !empty($d['filesDeleted'])): ?>
+    <div class="panel">
+      <h3>Game files <span class="muted">sent with the submission</span></h3>
+<?php if (!empty($d['files'])): ?>
+      <p class="muted">Waiting on the file server (<?= h(submit_pending_path()) ?>), without a build id. When you accept (or make a draft, or use the sheet's id) with “put the game files in the archive” ticked, each gets the next free build id and becomes a download of the game. Rejecting or deleting the submission deletes them.</p>
+      <table class="list">
+        <tr><th>File</th><th>Size</th><th>Platform</th><th>Version</th><th>MD5</th><th></th></tr>
+<?php foreach ($d['files'] as $f): ?>
+        <tr><td><a href="sub-file.php?sub=<?= (int)$sub['id'] ?>&amp;token=<?= h($f['token']) ?>" title="Download it to check it"><?= h($f['name']) ?></a></td><td class="nowrap"><?= h(number_format($f['size'] / 1048576, 1)) ?> MB</td><td><?= h($f['label'] !== '' ? $f['label'] : '—') ?></td><td><?= h($f['version'] !== '' ? $f['version'] : '—') ?></td><td><code><?= h($f['md5']) ?></code></td>
+          <td class="nowrap"><a class="button small" href="sub-file.php?sub=<?= (int)$sub['id'] ?>&amp;token=<?= h($f['token']) ?>">Download</a>
+            <form method="post" class="inline-act"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= (int)$sub['id'] ?>"><input type="hidden" name="token" value="<?= h($f['token']) ?>"><button class="small danger" name="do" value="sub-file-delete" data-confirm="Delete <?= h($f['name']) ?> from the waiting folder?">Delete</button></form></td></tr>
+<?php endforeach ?>
+      </table>
+<?php endif ?>
+<?php if (!empty($d['filesArchived'])): ?>
+      <p>In the archive: <?= h(implode('; ', (array)$d['filesArchived'])) ?></p>
+<?php endif ?>
+<?php if (!empty($d['filesDeleted'])): ?>
+      <p class="muted"><?= (int)$d['filesDeleted'] ?> file(s) deleted from the waiting folder (the submission was rejected).</p>
+<?php endif ?>
+    </div>
+<?php endif ?>
+
+<?php if ($isEdit && (!empty($d['addLinks']) || !empty($d['wasNewGame']))): ?>
+    <div class="panel">
+      <h3>Sent as a new game</h3>
+      <p class="muted">This came in as a new game “<?= h((string)($d['wasNewGame']['title'] ?? '')) ?>” and was turned into a correction of this game: only the fields above change<?= !empty($d['addLinks']) ? ', and these links are added as downloads (the game\'s own downloads stay)' : '' ?>.</p>
+<?php if (!empty($d['addLinks'])): ?>
+      <ul><?php foreach ($d['addLinks'] as $l): ?><li><?= h(($l['label'] ?? '') !== '' ? $l['label'] . ': ' : '') ?><a href="<?= h($l['url']) ?>" target="_blank" rel="noopener noreferrer nofollow"><?= h($l['url']) ?></a></li><?php endforeach ?></ul>
+<?php endif ?>
+    </div>
+<?php endif ?>
+
+<?php if (!$isEdit && $sub['status'] === 'open' && empty($d['draft'])):
+      // is it on the site already, or in the Google Sheet? (names are often written a bit differently)
+      $subTitle = (string)($d['values']['title'] ?? '');
+      $siteMatches = closest_games($subTitle, array_values(all_games()));
+      $exact = array_values(array_filter($siteMatches, fn($m) => title_same((string)$m[0]['title'], $subTitle)));
+      $into = isset($_GET['into']) ? (all_games()[(string)$_GET['into']] ?? null) : null;
+      $sheetOn = function_exists('sheet_sync_enabled') && sheet_sync_enabled();
+      $sheetMatches = null;
+      $fromSheet = null;
+      $sheetProblem = '';
+      if ($sheetOn && (isset($_GET['sheet']) || isset($_GET['fromsheet']))) {
+          require_once __DIR__ . '/../inc/sheet_compare.php';
+          try {
+              $exportS = sheet_export_cached(!empty($_GET['fresh']));
+              $sheetMatches = closest_sheet_only($subTitle, $exportS, array_values(all_games()), 8, 50);
+              $fsId = (string)($_GET['fromsheet'] ?? '');
+              if ($fsId !== '' && isset($exportS['games'][$fsId]) && !isset(all_games()[$fsId])) {
+                  $fromSheet = ['id' => $fsId, 'game' => src_new_game((int)$fsId, $exportS['games'][$fsId], src_vocab(array_values(all_games())))];
+              }
+          } catch (Throwable $e) {
+              $sheetProblem = $e->getMessage();
+          }
+      }
+      $subGameJson = build_game_json($d['values'] ?? [], null, 0, []); ?>
+    <div class="panel" id="already">
+      <h3>Already on the site, or in the sheet?</h3>
+<?php if ($exact): ?>
+      <p class="flash flash--error">Game #<?= h((string)$exact[0][0]['id']) ?> “<?= h($exact[0][0]['title']) ?>” has exactly this name. It can't be published as a second game with the same name: make it a correction of that game, or change the name (Edit before publishing).</p>
+<?php endif ?>
+<?php if ($siteMatches): ?>
+      <p class="muted">Games on the site with a name like this:</p>
+      <table class="list">
+<?php foreach ($siteMatches as [$mg, $score]): ?>
+        <tr><td><strong>#<?= h((string)$mg['id']) ?></strong> <a href="games.php?id=<?= h((string)$mg['id']) ?>" target="_blank"><?= h($mg['title']) ?></a> <span class="muted"><?= h(implode(', ', (array)($mg['author'] ?? []))) ?></span></td>
+          <td class="muted"><?= $score ?>% alike</td>
+          <td><a class="button small" href="?view=submission&amp;id=<?= (int)$sub['id'] ?>&amp;into=<?= h((string)$mg['id']) ?>#into">Make it a correction of #<?= h((string)$mg['id']) ?> →</a></td></tr>
+<?php endforeach ?>
+      </table>
+<?php else: ?>
+      <p class="muted">No game on the site has a name like “<?= h($subTitle) ?>”.</p>
+<?php endif ?>
+<?php if ($sheetOn): ?>
+<?php if ($sheetMatches === null): ?>
+      <p><a class="button small" href="?view=submission&amp;id=<?= (int)$sub['id'] ?>&amp;sheet=1#already" data-busy="Getting the sheet…">Look in the Google Sheet</a> <span class="muted">for games with a name like this that are in the sheet but not on the site</span></p>
+<?php elseif ($sheetProblem !== ''): ?>
+      <p class="flash flash--error">Could not look in the sheet: <?= h($sheetProblem) ?></p>
+<?php elseif (!$sheetMatches): ?>
+      <p class="muted">In the sheet (games not on the site): nothing with a name like this.</p>
+<?php else: ?>
+      <p class="muted">In the Google Sheet, but not on the site:</p>
+      <table class="list">
+<?php foreach ($sheetMatches as $m): ?>
+        <tr><td><strong>#<?= h($m['id']) ?></strong> <?= h($m['name']) ?> <span class="muted">sheet <?= h(sheet_row_list($m['rows'])) ?></span></td>
+          <td class="muted"><?= $m['score'] ?>% alike</td>
+          <td><a class="button small" href="?view=submission&amp;id=<?= (int)$sub['id'] ?>&amp;fromsheet=<?= h($m['id']) ?>#fromsheet">Use the sheet's #<?= h($m['id']) ?> →</a></td></tr>
+<?php endforeach ?>
+      </table>
+<?php endif ?>
+<?php endif ?>
+    </div>
+
+<?php if ($into): $intoNow = game_form_values($into); ?>
+    <div class="panel" id="into">
+      <h3>Make it a correction of #<?= h((string)$into['id']) ?> <?= h($into['title']) ?></h3>
+      <p class="muted">Per field: keep what the game has, take the submitted value, or add it to the list. Links are only added (the game's downloads stay). Then it's a correction: you see the changes and accept it as usual. The sender gets the stars and the message as for a correction.</p>
+      <form method="post" class="stack">
+        <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= (int)$sub['id'] ?>"><input type="hidden" name="into" value="<?= h((string)$into['id']) ?>">
+        <table class="diff">
+          <tr><th>Field</th><th>Now on #<?= h((string)$into['id']) ?></th><th>Submitted</th><th>Take</th></tr>
+<?php foreach (SUB_INTO_FIELDS as $k => $isList):
+        $val = $d['values'][$k] ?? null;
+        if ($val === null || $val === '' || $val === []) continue;
+        $nowText = submission_value_text($intoNow[$k] ?? '');
+        $newText = submission_value_text($val);
+        $same = $nowText === $newText;
+        $default = $same || $k === 'title' ? 'keep' : ($isList ? 'add' : (trim($nowText) === '' || $nowText === 'Unknown' ? 'replace' : 'keep')); ?>
+          <tr><td><strong><?= h(SUBMIT_FIELD_LABELS[$k] ?? $k) ?></strong></td>
+            <td class="body old"><?= h($nowText) ?></td><td class="body new"><?= h($newText) ?></td>
+            <td class="nowrap"><?php if ($same): ?><span class="muted">the same</span><input type="hidden" name="how[<?= h($k) ?>]" value="keep"><?php else: ?>
+              <label class="check"><input type="radio" name="how[<?= h($k) ?>]" value="keep"<?= $default === 'keep' ? ' checked' : '' ?>> keep</label>
+              <?php if ($k !== 'links'): ?><label class="check"><input type="radio" name="how[<?= h($k) ?>]" value="replace"<?= $default === 'replace' ? ' checked' : '' ?>> replace</label><?php endif ?>
+              <?php if ($isList): ?><label class="check"><input type="radio" name="how[<?= h($k) ?>]" value="add"<?= $default === 'add' ? ' checked' : '' ?>> add</label><?php endif ?>
+            <?php endif ?></td></tr>
+<?php endforeach ?>
+        </table>
+<?php if (!empty($d['images'])): ?>
+        <label class="check"><input type="checkbox" name="pictures" value="1"> Add the <?= count($d['images']) ?> submitted pictures to the game's pictures (at the end)</label>
+<?php endif ?>
+        <div class="row"><button class="primary" name="do" value="sub-into">Make it a correction of #<?= h((string)$into['id']) ?></button> <a href="?view=submission&amp;id=<?= (int)$sub['id'] ?>">cancel</a></div>
+      </form>
+    </div>
+<?php endif ?>
+
+<?php if ($fromSheet): $sg = $fromSheet['game']; ?>
+    <div class="panel" id="fromsheet">
+      <h3>Make it game #<?= h($fromSheet['id']) ?> of the sheet</h3>
+      <p class="muted">The game gets the sheet's id #<?= h($fromSheet['id']) ?>. Per field: what the sheet has, what was submitted, or both (lists). It's made hidden, as a draft: check it in the game editor, then accept the submission here to put it on the site.</p>
+      <form method="post" class="stack">
+        <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= (int)$sub['id'] ?>"><input type="hidden" name="sheet_id" value="<?= h($fromSheet['id']) ?>">
+        <table class="diff">
+          <tr><th>Field</th><th>In the sheet</th><th>Submitted</th><th>Take</th></tr>
+<?php foreach (SUB_SHEET_FIELDS as $k => [$label, $isList]):
+        $a = sub_field_text($sg, $k);
+        $b = sub_field_text($subGameJson, $k);
+        if ($a === '' && $b === '') continue;
+        $same = $a === $b;
+        $default = $a === '' ? 'sub' : ($isList && $b !== '' && !$same ? 'both' : 'sheet'); ?>
+          <tr><td><strong><?= h($label) ?></strong></td>
+            <td class="body old"><?= nl2br(h($a)) ?></td><td class="body new"><?= nl2br(h($b)) ?></td>
+            <td class="nowrap"><?php if ($same): ?><span class="muted">the same</span><input type="hidden" name="how[<?= h($k) ?>]" value="sheet"><?php else: ?>
+              <label class="check"><input type="radio" name="how[<?= h($k) ?>]" value="sheet"<?= $default === 'sheet' ? ' checked' : '' ?>> sheet</label>
+              <label class="check"><input type="radio" name="how[<?= h($k) ?>]" value="sub"<?= $default === 'sub' ? ' checked' : '' ?>> submitted</label>
+              <?php if ($isList): ?><label class="check"><input type="radio" name="how[<?= h($k) ?>]" value="both"<?= $default === 'both' ? ' checked' : '' ?>> both</label><?php endif ?>
+            <?php endif ?></td></tr>
+<?php endforeach ?>
+        </table>
+<?php if (!empty($d['images'])): ?>
+        <label class="check"><input type="checkbox" name="pictures" value="1" checked> Use the <?= count($d['images']) ?> submitted pictures (saved in s/<?= h($fromSheet['id']) ?>/)</label>
+<?php endif ?>
+<?php if (!empty($d['files'])): ?>
+        <p class="muted">The <?= count($d['files']) ?> game file(s) sent with it get their build ids when you accept the submission.</p>
+<?php endif ?>
+        <div class="row"><button class="primary" name="do" value="sub-sheet">Make game #<?= h($fromSheet['id']) ?> (hidden)</button> <a href="?view=submission&amp;id=<?= (int)$sub['id'] ?>&amp;sheet=1#already">cancel</a></div>
+      </form>
+    </div>
+<?php endif ?>
+<?php endif ?>
+
     <?php if ($shotItems !== null): $nowShots = game_shots($game); ?>
     <div class="panel">
       <h3>Pictures <span class="muted">new order, first = cover</span></h3>
@@ -814,11 +1096,17 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
         <?php else: ?><p class="muted">Sent without an account, so no stars or badges.</p><?php endif ?>
 <?php if ($draftGame): ?>
         <label class="check"><input type="checkbox" name="publish" value="1" checked> On accept: put game #<?= h((string)$draftGame['id']) ?> on the site (unticked: it stays hidden)</label>
+<?php if (!empty($d['files'])): ?>
+        <label class="check"><input type="checkbox" name="files_to_archive" value="1" checked> On accept: put the <?= count($d['files']) ?> game file(s) in the archive (each gets the next build id and becomes a download of #<?= h((string)$draftGame['id']) ?>)</label>
+<?php endif ?>
         <label class="check"><input type="checkbox" name="drop_draft" value="1" checked> On reject: delete the draft game #<?= h((string)$draftGame['id']) ?> (its rows in the sheet are marked “Deleted from site”)</label>
         <div class="row"><button name="do" value="sub-accept">✓ Accept</button><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
 <?php else: ?>
         <?php if (!$isEdit && $idProblem !== ''): ?><p class="flash flash--error"><?= h($idProblem) ?></p><?php endif ?>
         <label class="check"><input type="checkbox" name="publish" value="1" checked> Publish it to games.json right away<?= $shotItems !== null && $paths ? ' (and save the pictures in ' . h(dirname(ltrim($paths[0], '/'))) . '/ in this order)' : (!empty($d['images']) ? ' (and put the pictures in s/' . h($gid) . '/)' : '') ?></label>
+<?php if (!empty($d['files'])): ?>
+        <label class="check"><input type="checkbox" name="files_to_archive" value="1" checked> Put the <?= count($d['files']) ?> game file(s) in the archive (each gets the next build id and becomes a download)</label>
+<?php endif ?>
         <div class="row"><button name="do" value="sub-accept">✓ Accept</button><?php if (!$isEdit): ?><button name="do" value="sub-draft" title="Makes it a hidden game in Admin → Games first: edit it, upload builds, then come back here to accept">✎ Edit before publishing</button><?php endif ?><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
 <?php if (!$isEdit): ?>        <p class="muted">“Edit before publishing”: the game is made hidden (with the pictures), so you can change everything and upload builds in the game editor. It gets its id now (also in the sheet). Then accept it here.</p>
 <?php endif ?>

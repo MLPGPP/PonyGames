@@ -27,6 +27,14 @@ $id = $_GET['id'] ?? '';
 if ($id === '' && isset($_GET['slug']) && preg_match('/^(\d+)/', (string)$_GET['slug'], $m)) $id = $m[1];
 $game = $id !== '' ? find_public_game($id) : null; // hidden games: 404
 
+if (!$game && $id !== '' && preg_match('/^\d+$/', (string)$id)) {
+    // an id that was changed or merged in the admin (inc/game_ids.php): on to the game it is now
+    require_once __DIR__ . '/inc/game_ids.php';
+    if (($to = game_id_moved((string)$id)) !== null && ($moved = find_public_game($to))) {
+        header('Location: ' . game_path($moved), true, 301);
+        exit;
+    }
+}
 if (!$game) {
     http_response_code(404);
     $title = 'Game not found';
@@ -434,6 +442,19 @@ if ($game) {
 <?php endif; ?>
 <?php foreach ($versions as $i => $v): ?>
               <div class="dl-version-panel" data-dl-panel="<?= $i ?>" data-downloads="<?= $v['count'] !== null ? number_format($v['count']) : '' ?>"<?= $i > 0 ? ' hidden' : '' ?>>
+<?php
+    // this version's own details (status, release date, age restriction, creators), from its first row that has them
+    $vd = [];
+    foreach ($v['rows'] as $d) if ($vd = version_details($d)) break;
+    if ($vd): ?>
+                <p class="dl-version-info">
+<?php if (isset($vd['status'])): ?>                  <span class="dl-version-info__status"><?= h($vd['status']) ?></span>
+<?php endif; if (isset($vd['released'])): ?>                  <span>Released <time datetime="<?= h($vd['released']) ?>"><?= h($vd['released']) ?></time></span>
+<?php endif; if (isset($vd['age'])): ?>                  <span class="dl-version-info__age<?= strtoupper($vd['age']) === 'NSFW' ? ' is-nsfw' : '' ?>"><?= h($vd['age']) ?></span>
+<?php endif; if (isset($vd['author'])): ?>                  <span>By <?= h(implode(', ', $vd['author'])) ?></span>
+<?php endif; ?>
+                </p>
+<?php endif; ?>
 <?php foreach ($v['rows'] as $d) echo $row($d); ?>
               </div>
 <?php endforeach; ?>

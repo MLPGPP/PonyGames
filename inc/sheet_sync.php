@@ -42,7 +42,7 @@ function sheet_sync_configured(): bool
 }
 
 /**
- * Switched off in Admin → Games → Compare with the sheet: then the site works as if there
+ * Switched off in Admin → Games → Google Sheet tool: then the site works as if there
  * is no sheet. Nothing goes to the sheet, edits from the sheet are refused (a note in the cell),
  * and new games get the site's own next id. ['by' => …, 'at' => …] when off, else null.
  */
@@ -82,8 +82,18 @@ function sheet_log_summary(array $p): string
     switch ($p['action'] ?? '') {
         case 'changes':
             $parts = [];
-            if ($p['adds'] ?? []) $parts[] = count($p['adds']) . ' new: ' . $ids($p['adds']);
-            if ($p['changes'] ?? []) $parts[] = count($p['changes']) . ' changed: ' . $ids($p['changes']);
+            if ($p['adds'] ?? []) $parts[] = count($p['adds']) . ' new: ' . implode(', ', array_map(fn($a) => '#' . ($a['id'] ?? '?') . ' ' . ($a['values']["name's"] ?? '') . ' with ' . count((array)($a['builds'] ?? [])) . ' version' . (count((array)($a['builds'] ?? [])) === 1 ? '' : 's'), array_slice($p['adds'], 0, 20)));
+            if ($p['changes'] ?? []) $parts[] = count($p['changes']) . ' changed: ' . implode(', ', array_map(function ($c) {
+                $b = (array)($c['set']['_builds']['builds'] ?? []);
+                $what = [];
+                if ($n = count(array_filter($b, fn($x) => empty($x['remove']) && empty($x['only']) && empty($x['edit'])))) $what[] = $n . ' version' . ($n === 1 ? '' : 's') . ' new/changed';
+                if ($n = count(array_filter($b, fn($x) => !empty($x['edit'])))) $what[] = $n . ' edited';
+                if ($n = count(array_filter($b, fn($x) => !empty($x['remove'])))) $what[] = $n . ' removed';
+                if ($n = count(array_filter($b, fn($x) => !empty($x['only'])))) $what[] = $n . ' to/from the trash';
+                $other = array_diff(array_keys((array)($c['set'] ?? [])), ['_builds']);
+                if ($other) $what[] = implode(', ', $other);
+                return '#' . ($c['id'] ?? '?') . ' ' . ($c['title'] ?? '') . ($what ? ' (' . implode('; ', $what) . ')' : '');
+            }, array_slice($p['changes'], 0, 20)));
             if ($p['deletes'] ?? []) $parts[] = count($p['deletes']) . ' deleted: ' . $ids($p['deletes']);
             return $parts ? implode(' · ', $parts) : 'nothing';
         case 'setCells':
@@ -136,7 +146,8 @@ function sheet_post_raw(array $payload, int $timeout = 60): array
     $res = json_decode((string)$out, true);
     if (!is_array($res)) {
         // Google's error page of a script that stopped with an error: say what it says
-        $text = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags((string)$out), ENT_QUOTES | ENT_HTML5, 'UTF-8')));
+        $html = preg_replace('#<(script|style)\b[^>]*>.*?</\1>#is', ' ', (string)$out); // not Google's page scripts
+        $text = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8')));
         $why = preg_match('/((?:\w+Error|Exception)[^.]{0,250}(?:\(line \d+[^)]*\))?)/u', $text, $m) ? $m[1] : '';
         throw new RuntimeException('unexpected answer from the script (HTTP ' . $code . ')'
             . ($why !== '' ? ': the script stopped with “' . $why . '”' : '. Is it deployed as a web app with access for "Anyone"?' . ($text !== '' ? ' It said: ' . mb_substr($text, 0, 200) : '')));

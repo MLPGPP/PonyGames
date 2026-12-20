@@ -332,7 +332,10 @@ function game_from_post(array $p, array $old): array
     $g['platforms'] = array_values(array_unique(array_merge((array)($p['platforms'] ?? []), lines($t('platforms_extra')))));
     $g['url'] = $t('url');
     $g['releaseDate'] = $t('releaseDate');
-    $g['dateAdded'] = $t('dateAdded') ?: date('Y-m-d');
+    // date added: an empty field keeps what the game had (old games without one stay without, so saving
+    // them doesn't put them on top of "Newest added"); only a new game gets today
+    $g['dateAdded'] = $t('dateAdded') ?: (string)($old['dateAdded'] ?? '');
+    if ($g['dateAdded'] === '' && trim((string)($old['title'] ?? '')) === '') $g['dateAdded'] = date('Y-m-d');
     if (isset(GAME_VISIBILITY[(string)($p['visibility'] ?? '')])) {
         // the admin's "Visibility": on the site, hidden to check, or archive only
         $g = set_game_visibility($g, (string)$p['visibility']);
@@ -369,6 +372,14 @@ function game_from_post(array $p, array $old): array
         // the MD5 of an uploaded build (the sheet's "Build Hash"), and "hidden": kept, but not on the site
         if (preg_match('/^[0-9a-f]{32}$/i', $md5 = trim((string)($p['dl_md5'][$i] ?? '')))) $d['md5'] = strtoupper($md5);
         if (($p['dl_show'][$i] ?? '') === 'hidden') $d['hidden'] = true;
+        // the version's own details (the sheet's status, release date, age restriction, creator(s) \ publisher)
+        $st = trim((string)($p['dl_status'][$i] ?? ''));
+        if ($st !== '' && isset(VERSION_STATUSES[$st])) $d['status'] = $st;
+        $rel = trim((string)($p['dl_released'][$i] ?? ''));
+        if (preg_match('/^\d{4}(-\d{2}(-\d{2})?)?$/', $rel)) $d['released'] = $rel;
+        if (($age = mb_substr(trim((string)($p['dl_age'][$i] ?? '')), 0, 20)) !== '') $d['age'] = $age;
+        $au = array_values(array_unique(array_filter(array_map(fn($x) => mb_substr(trim($x), 0, 80), explode(',', (string)($p['dl_author'][$i] ?? ''))))));
+        if ($au) $d['author'] = $au;
         $downloads[] = $d;
     }
     $g['downloads'] = $downloads ?: null;
@@ -397,7 +408,7 @@ function game_problems(array $g): array
     $e = [];
     if (trim((string)($g['title'] ?? '')) === '') $e[] = 'The title is empty.';
     if (($g['releaseDate'] ?? '') !== '' && !preg_match('/^\d{4}(-\d{2}(-\d{2})?)?$/', (string)$g['releaseDate'])) $e[] = 'Release date should look like 2014, 2014-05 or 2014-05-21.';
-    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($g['dateAdded'] ?? ''))) $e[] = 'Date added should look like 2024-01-31.';
+    if (($g['dateAdded'] ?? '') !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$g['dateAdded'])) $e[] = 'Date added should look like 2024-01-31 (or empty).';
     foreach ((array)($g['downloads'] ?? []) as $d) {
         if (!preg_match('#^https?://#i', (string)$d['url'])) $e[] = 'Download link "' . $d['url'] . '" should start with https://';
     }
