@@ -1,5 +1,24 @@
 {
-  "bases": {},
+  "bases": {
+    "home-equestria": {
+      "name": "Home: Equestria",
+      "developer": "homedevanon",
+      "price": "free",
+      "platforms": [
+        "windows",
+        "linux",
+        "vr",
+        "source"
+      ],
+      "links": [
+        {
+          "label": "Github",
+          "url": "https://github.com/homedevanon/home-equestria"
+        }
+      ],
+      "image": "random"
+    }
+  },
   "mods": [
     {
       "id": 1,
@@ -9,7 +28,7 @@
         "Sollace",
         "Verdana"
       ],
-      "thumbnail": "",
+      "thumbnail": "/sm/1/0.webp",
       "screenshots": [],
       "videos": [],
       "shortDescription": "The original pony mod: you and the mobs of Minecraft become ponies.",
@@ -48,6 +67,440 @@
       ],
       "status": "",
       "distributing": "",
+      "characters": []
+    },
+    {
+      "id": 2,
+      "title": "Canon name mod",
+      "base": "Home: Equestria",
+      "author": [],
+      "dateAdded": "2026-12-17",
+      "tags": [],
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "",
+          "url": "https://u.pone.rs/rxjmqffh.pck"
+        }
+      ],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "releaseDate": "2026-12-15",
+      "install": "",
+      "fullDescription": "Mod to change default names to their canonically accurate ones without having to mess with the settings",
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": [],
+      "shortDescription": "Mod to change default names to their canonically a...",
+      "url": "",
+      "videos": []
+    },
+    {
+      "id": 3,
+      "title": "Smallest of Dates",
+      "base": "Home: Equestria",
+      "author": [],
+      "dateAdded": "2026-12-17",
+      "tags": [
+        {
+          "label": "NSFW",
+          "type": "warning"
+        }
+      ],
+      "downloads": [
+        {
+          "label": "V2.1",
+          "version": "",
+          "url": "https://u.pone.rs/zqjbdxsm.pck"
+        }
+      ],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "releaseDate": "2026-12-15",
+      "install": "",
+      "fullDescription": "Activates the dating mechanic to work for foals",
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": [],
+      "shortDescription": "Activates the dating mechanic to work for foals",
+      "url": "",
+      "videos": []
+    },
+    {
+      "id": 4,
+      "title": "Classic Personas",
+      "base": "Home: Equestria",
+      "author": [],
+      "dateAdded": "2026-12-17",
+      "tags": [],
+      "downloads": [
+        {
+          "label": "",
+          "version": "",
+          "url": "https://u.pone.rs/scnslpku.pck"
+        }
+      ],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "releaseDate": "2026-12-15",
+      "install": "",
+      "fullDescription": "Restores the classic personas in name and their old entirety. The elements of harmony are once again the elements of harmony instead of \"the six\".\nThis mod should be compatible with classic names.",
+      "status": "",
+      "distributing": "",
+      "characters": [],
+      "shortDescription": "Restores the classic personas in name and their ol...",
+      "url": "",
+      "videos": []
+    },
+    {
+      "id": 5,
+      "title": "Cutie Marked Crusaders",
+      "base": "Home: Equestria",
+      "author": [],
+      "dateAdded": "2026-12-17",
+      "tags": [],
+      "downloads": [
+        {
+          "label": "V1.1",
+          "version": "",
+          "url": "https://u.pone.rs/vjwxalhp.pck"
+        }
+      ],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "releaseDate": "2026-12-15",
+      "install": "",
+      "fullDescription": "Adds CMC's Cutie Marks",
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": [],
+      "shortDescription": "Adds CMC's Cutie Marks",
+      "url": "",
+      "videos": []
+    },
+    {
+      "id": 6,
+      "title": "Settings Fix",
+      "base": "Home: Equestria",
+      "author": [],
+      "dateAdded": "2026-12-17",
+      "tags": [],
+      "downloads": [
+        {
+          "label": "V1.0",
+          "version": "",
+          "url": "https://u.pone.rs/zopuizrt.pck"
+        }
+      ],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "releaseDate": "2026-12-15",
+      "install": "",
+      "fullDescription": "Menu settings fix",
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": [],
+      "shortDescription": "Menu settings fix",
+      "url": "",
+      "videos": []
+    },
+    {
+      "id": 7,
+      "title": "This pisses me off",
+      "base": "Home: Equestria",
+      "author": [],
+      "dateAdded": "2026-12-17",
+      "tags": [
+        {
+          "label": "NSFW",
+          "type": "warning"
+        }
+      ],
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "2.2",
+          "url": "https://u.pone.rs/kvrjrbtu.pck"
+        }
+      ],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "releaseDate": "2026-12-15",
+      "install": "",
+      "fullDescription": "Pee mod",
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": [],
+      "shortDescription": "Pee mod",
+      "url": "",
+      "videos": []
+    },
+    {
+      "id": 8,
+      "title": "We normally wear clothes",
+      "base": "Home: Equestria",
+      "author": [],
+      "thumbnail": "",
+      "screenshots": [],
+      "videos": [],
+      "shortDescription": "Clothes for ponies",
+      "fullDescription": "Clothes for ponies",
+      "tags": [],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "install": "",
+      "url": "",
+      "releaseDate": "2026-12-16",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "1.2",
+          "url": "https://u.pone.rs/yadqdgze.pck"
+        }
+      ],
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": []
+    },
+    {
+      "id": 9,
+      "title": "Can it play doom?",
+      "base": "Home: Equestria",
+      "author": [],
+      "thumbnail": "/sm/9/0.png",
+      "screenshots": [
+        "/sm/9/1.png"
+      ],
+      "videos": [],
+      "shortDescription": "Features: - You can invite a nearby character to p...",
+      "fullDescription": "Features:\n- You can invite a nearby character to play doom\n- Every character has a play style based on their persona\n- Some characters will even cheat at the game notably Pinkie and trixie are capable of entering a few of the games cheat codes\n- They can comment on most things inside the game and are told to try not to repeat similarly worded sentences\n- You can adjust how chatty they are.\n- Non unicorns playing animation is currently scuffed\n- Settings to configure volume turn length chattyness and how often someone cheats\n\nNotes:\n- Applejack never cheats at doom she is literaly coded to play honestly\n- The Mod checker bot is not gonna like this mod now.\n- The mod has a built in bot that plays the game based on the characters personality this also means that their is no api cost for them to play so yea have fun watching your favorite\n- Mare yap about doom (the yapping does cost money just not the playing).\n- Also the machine is highly detailed animation wise the control sticks and buttons on the machine actually have animation based on your movement and button presses.",
+      "tags": [],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "install": "",
+      "url": "",
+      "releaseDate": "2026-12-16",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "0.4.2",
+          "url": "https://u.pone.rs/yfsizolt.pck"
+        }
+      ],
+      "status": "",
+      "distributing": "",
+      "characters": []
+    },
+    {
+      "id": 10,
+      "title": "Pantyhose & Panties - fillypatch",
+      "base": "Home: Equestria",
+      "author": [],
+      "thumbnail": "",
+      "screenshots": [],
+      "videos": [],
+      "shortDescription": "Hopefully fixed a performance issue & removed a fu...",
+      "fullDescription": "Hopefully fixed a performance issue & removed a function that was running over and over every second",
+      "tags": [
+        {
+          "label": "NSFW",
+          "type": "warning"
+        }
+      ],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "install": "",
+      "url": "",
+      "releaseDate": "2026-12-16",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "1.1",
+          "url": "https://u.pone.rs/hdiflzcl.pck"
+        }
+      ],
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": []
+    },
+    {
+      "id": 11,
+      "title": "Dazzlings Ponified",
+      "base": "Home: Equestria",
+      "author": [],
+      "thumbnail": "",
+      "screenshots": [],
+      "videos": [],
+      "shortDescription": "Adds the Dazzligns as ponies. The Dazzligns are as...",
+      "fullDescription": "Adds the Dazzligns as ponies. The Dazzligns are assigned to Canterlot by default. Dazzlings share a home and are more likely to stick together.",
+      "tags": [],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "install": "",
+      "url": "",
+      "releaseDate": "2026-12-16",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "1.6",
+          "url": "https://u.pone.rs/bxbcgilq.pck"
+        }
+      ],
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": []
+    },
+    {
+      "id": 12,
+      "title": "This Really Pisses Me Off (fork)",
+      "base": "Home: Equestria",
+      "author": [],
+      "thumbnail": "/sm/12/0.png",
+      "screenshots": [],
+      "videos": [],
+      "shortDescription": "> Forked This Pisses Me Off v2.0 under its own mod...",
+      "fullDescription": "> Forked This Pisses Me Off v2.0 under its own mod ID and save namespace. The fork stays off if the original This Pisses Me Off is installed.\n> Updated for game version v0.4.0.1\n> Removed Anon's bladder, urination controls, and related prompts.\n> Removed Stallions' bladder and their ability to pee. (Wouldn't make sense for them to pee like a mare.)\n> Fixed private-spot travel to use walking. A stuck pony retries once, then pees herself if she cannot get there in time.\n> Eligible requests add one positive cue to the current AI turn. Higher relationship and trust makes the pony more likely to agree to requests.\n> Trimmed and deduplicated AI context, limited group bladder context to participants, and prevented reaction replies from starting another pee session.\n> The settings tab appears dynamically instead of assuming it's position.\n> Switched the desktop drink pee hint to the vanilla style with a colored keycap icon.\n> Reduced the drink cooldown to 1.5 seconds.\n> The first drink in each pee session cues the AI. After that, drinks are reported in groups of four, or after 2.5 seconds idle if the pony is still peeing and Anon is in range. The cue reports how many times he swallowed.\n> Drinking picks between two new gulp sounds.\n> Added 0.8-second crossfades to the looped pee sound.\n> Replaced the bladder icon with a vanilla-style double-drop SVG. It matches the bar's fullness colors.\n> Built the stream effect in code, removed the old scene and squat animation files, and made visual puddles fade over 60 seconds.\n> Added desktop and VR (untested) mug filling. Collect pee from an active stream for three seconds with an empty cider mug.\n> Filled mugs are pony specific. Drink one or offer it to a pony to get the empty mug back. Accepted gifts name the source pony in the vanilla AI reaction flow.\n> Reduced background work with shared timed updates and cached lookups and assets.\n> Replaced the trust debug toggle with a debug keybind to make her go instantly. This works at any bladder level.\n> Added support for Queen Chrysalis. Her pee is green by default, can be changed to yellow in the settings.",
+      "tags": [
+        {
+          "label": "NSFW",
+          "type": "warning"
+        }
+      ],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "install": "",
+      "url": "",
+      "releaseDate": "2026-12-16",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "1.0",
+          "url": "https://u.pone.rs/ifmmfmfu.pck"
+        }
+      ],
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": []
+    },
+    {
+      "id": 13,
+      "title": "Garbage",
+      "base": "Home: Equestria",
+      "author": [],
+      "thumbnail": "",
+      "screenshots": [],
+      "videos": [],
+      "shortDescription": "Adds trashcans/rubbish bins throughout canterlot.",
+      "fullDescription": "Adds trashcans/rubbish bins throughout canterlot.",
+      "tags": [],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "install": "",
+      "url": "",
+      "releaseDate": "2026-12-16",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "",
+          "url": "https://u.pone.rs/wezppbwd.pck"
+        }
+      ],
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": []
+    },
+    {
+      "id": 14,
+      "title": "Ceremony of the Sun and Moon",
+      "base": "Home: Equestria",
+      "author": [],
+      "thumbnail": "/sm/14/0.png",
+      "screenshots": [
+        "/sm/14/1.png"
+      ],
+      "videos": [
+        "https://u.pone.rs/dsrudurl.webm"
+      ],
+      "shortDescription": "This mod changes the day and night cycle of the ga...",
+      "fullDescription": "This mod changes the day and night cycle of the game and makes it so Celestia and Luna manually lift the sun and moon like they're supposed to. If they're loaded you'll see them do it but otherwise it happens on its own in the pattern you would expect for Equestria.\nThe moon is always in the sky at night and always rises as full but Luna's magic drains the illuminated part of the moon until it reaches the correct phase as determined by the month.\nWhen the princess has raised their celestial body, they will receive some of its magic which showcases their connection.\nIf you are talking to the princess, they should try to excuse themselves to attend to their duties but if one of them is indisposed for long enough, the other will do it for them.",
+      "tags": [],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "install": "",
+      "url": "",
+      "releaseDate": "2026-12-16",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "",
+          "url": "https://u.pone.rs/ndxnegna.pck"
+        }
+      ],
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": []
+    },
+    {
+      "id": 15,
+      "title": "True Night Sky",
+      "base": "Home: Equestria",
+      "author": [],
+      "thumbnail": "",
+      "screenshots": [],
+      "videos": [],
+      "shortDescription": "Some updates for my other mods to add more celesti...",
+      "fullDescription": "Some updates for my other mods to add more celestial phenomena when using the true night sky for both the sun and moon.",
+      "tags": [],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "install": "",
+      "url": "",
+      "releaseDate": "2026-12-16",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "",
+          "url": "https://u.pone.rs/axwlylyr.pck"
+        }
+      ],
+      "status": "beta",
+      "distributing": "ftp",
+      "characters": []
+    },
+    {
+      "id": 16,
+      "title": "Ethereal Manes",
+      "base": "Home: Equestria",
+      "author": [],
+      "thumbnail": "",
+      "screenshots": [],
+      "videos": [],
+      "shortDescription": "Update for Ethereal Manes which was broken by the...",
+      "fullDescription": "Update for Ethereal Manes which was broken by the renaming from the last update.",
+      "tags": [],
+      "gameVersion": "0.4.0.1",
+      "requires": "",
+      "install": "",
+      "url": "",
+      "releaseDate": "2026-12-16",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "pone.rs",
+          "version": "",
+          "url": "https://u.pone.rs/qquuyumr.pck"
+        }
+      ],
+      "status": "beta",
+      "distributing": "ftp",
       "characters": []
     }
   ]

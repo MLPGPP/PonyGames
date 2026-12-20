@@ -590,11 +590,11 @@
         }
       ],
       "characters": [
-        "OC",
-        "M6"
+        "M6",
+        "OC"
       ],
       "playtime": "30m-2h",
-      "status": "In Development",
+      "status": "Released",
       "engine": "Flash",
       "platforms": [
         "Flash",
@@ -630,7 +630,6 @@
           "version": "Alpha 1.0",
           "url": "https://flash.mare.by/g?id=924",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "66E0AF35DE660F42F520960B528CD88D"
         },
         {
@@ -659,7 +658,6 @@
           "version": "Alpha 1.1",
           "url": "https://flash.mare.by/g?id=923",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "8EF39875FD96D9387753E16DA780AA2C"
         },
         {
@@ -688,7 +686,6 @@
           "version": "Alpha 1.2",
           "url": "https://flash.mare.by/g?id=922",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "35AF018034513A794360B15B2322A59E"
         },
         {
@@ -717,7 +714,6 @@
           "version": "Alpha 1.3",
           "url": "https://flash.mare.by/g?id=39",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "3BCA794AEE7BBED2D8E8A1CFFBE428F1"
         },
         {
@@ -746,7 +742,6 @@
           "version": "Alpha 1.3ch",
           "url": "https://flash.mare.by/g?id=920",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "FD759EA5086B6F0174B3EDF2450907E1"
         },
         {
@@ -775,7 +770,6 @@
           "version": "Alpha 1.4",
           "url": "https://flash.mare.by/g?id=921",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "42577986E4ABF161669515D86FBD6C11"
         },
         {
@@ -804,7 +798,6 @@
           "version": "1.5",
           "url": "https://flash.mare.by/g?id=14",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "CAE81F07BB49F8E5A95B121B46965C95"
         },
         {
@@ -833,7 +826,6 @@
           "version": "1.5ru1.1",
           "url": "https://flash.mare.by/g?id=169",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "06D54044BE4195D81AB89A90C2E897F6"
         },
         {
@@ -904,7 +896,6 @@
           "version": "1.6ch",
           "url": "https://flash.mare.by/g?id=212",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "35A46734E356C6B3F2981153DB6D250A"
         },
         {
@@ -6642,37 +6633,41 @@
       "id": 73,
       "title": "Shadows of Shattered Dreams",
       "author": [
-        "?"
+        "Akashic Creative Studios"
       ],
-      "thumbnail": "/assets/gamarenopic1.jpg",
+      "thumbnail": "/s/2742/0.png",
       "shortDescription": "?",
-      "fullDescription": "?",
+      "fullDescription": "Up to six lovely ladies, six dreams, and only you to make one real. Trampling over all others only one will win! Fight for what\u0027s right! Fight with all your might! Fight for love! Fight for all the above! Which will you support?",
       "tags": [
         {
-          "label": "NSFW",
-          "type": "warning"
+          "label": "Adventure",
+          "type": "Genre"
+        },
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
         }
       ],
       "characters": [
-        "Unknown"
+        "OC"
       ],
       "playtime": "Unknown",
       "status": "In Development",
-      "engine": "Unknown",
+      "engine": "Ren\u0027Py",
       "platforms": [
         "Windows",
         "OSX",
         "Android"
       ],
-      "url": "https://games.mare.by/notfound",
-      "releaseDate": "",
+      "url": "http://www.sosdreams.com",
+      "releaseDate": "2018-07-25",
       "dateAdded": "2026-07-11",
       "downloads": [
         {
-          "label": "Windows",
-          "version": "Chapter 0",
+          "label": "Windows Chapter 0",
           "url": "https://games.mare.by/912",
           "buttonText": "Download",
+          "type": "download",
           "mirrors": [
             {
               "url": "https://mlpgames.mariusdavid.fr/912",
@@ -6690,10 +6685,10 @@
           "md5": "6F9FA2878D2477FDFDA9B026BACA8640"
         },
         {
-          "label": "OSX",
-          "version": "Chapter 0",
+          "label": "OSX Chapter 0",
           "url": "https://games.mare.by/913",
           "buttonText": "Download",
+          "type": "download",
           "mirrors": [
             {
               "url": "https://mlpgames.mariusdavid.fr/913",
@@ -6711,10 +6706,10 @@
           "md5": "9B9A054F19555F82CC1BC13879C135CD"
         },
         {
-          "label": "Android",
-          "version": "Chapter 0",
+          "label": "Android Chapter 0",
           "url": "https://games.mare.by/914",
           "buttonText": "Download",
+          "type": "download",
           "mirrors": [
             {
               "url": "https://mlpgames.mariusdavid.fr/914",
@@ -11556,19 +11551,23 @@
       "title": "Cloptopia",
       "author": [
         "mittsies",
-        "StaSyaN"
+        "stsyn"
       ],
-      "thumbnail": "/assets/gamarenopic3.jpg",
-      "shortDescription": "",
-      "fullDescription": "",
+      "thumbnail": "/s/2745/0.jpg",
+      "shortDescription": "Cloptopia is an abandoned city-building strategy g...",
+      "fullDescription": "Cloptopia is an abandoned city-building strategy game created in Flash by artist and animator, Mittsies. The game went into development in early 2014 and went into Alpha in June of 2014 and a stable build was released in March 2015. The last version by Mittsies himself is 1.22b, 1.22c version is translation on russian by stsyn which beside translation fixes few critical bugs(so for non-Russian speakers it\u0027s probably preferable to play versions older than 1.22b)",
       "tags": [
         {
-          "label": "2D",
-          "type": "Other"
+          "label": "Simulation",
+          "type": "Genre"
         },
         {
           "label": "Strategy",
           "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
         },
         {
           "label": "NSFW",
@@ -11582,42 +11581,13 @@
       "status": "Released",
       "engine": "Flash",
       "platforms": [
-        "Flash",
-        "Windows"
+        "Windows",
+        "Flash"
       ],
       "url": "https://darkpony.space/cloptopia-1-22c-ru-luchshe-pozdno-chem-nikogda-da",
-      "releaseDate": "2019-09-03",
+      "releaseDate": "2014",
       "dateAdded": "2026-04-24",
       "downloads": [
-        {
-          "label": "Flash",
-          "version": "1-22c-ru",
-          "url": "https://games.mare.by/171",
-          "buttonText": "Download",
-          "mirrors": [
-            {
-              "url": "https://mlpgames.mariusdavid.fr/171",
-              "label": "Scrogne"
-            },
-            {
-              "url": "https://t.me/ponygamesarchive/443",
-              "label": "telegram"
-            },
-            {
-              "url": "https://mlpgames.cloppad.com/171",
-              "label": "Autumn"
-            }
-          ],
-          "md5": "19B9851494ECC05D3B6A1F4027B4246B"
-        },
-        {
-          "label": "Flash",
-          "version": "1-22c-ru",
-          "url": "https://flash.mare.by/g?id=171",
-          "buttonText": "Play",
-          "mirrors": [],
-          "md5": "19B9851494ECC05D3B6A1F4027B4246B"
-        },
         {
           "label": "Flash",
           "version": "v1.08b_ru1.1b",
@@ -11644,62 +11614,12 @@
           "version": "v1.08b_ru1.1b",
           "url": "https://flash.mare.by/g?id=172",
           "buttonText": "Play",
-          "mirrors": [],
+          "type": "web",
           "md5": "F21852F9EED76A7EDC67AB8FDCF77DDC"
         },
         {
           "label": "Flash",
-          "version": "v1.22c_sfw_ru1",
-          "url": "https://games.mare.by/173",
-          "buttonText": "Download",
-          "mirrors": [
-            {
-              "url": "https://mlpgames.mariusdavid.fr/173",
-              "label": "Scrogne"
-            },
-            {
-              "url": "https://t.me/ponygamesarchive/444",
-              "label": "telegram"
-            },
-            {
-              "url": "https://mlpgames.cloppad.com/173",
-              "label": "Autumn"
-            }
-          ],
-          "md5": "8D889090D9FBC9C6EE8F5B2CCD311871"
-        },
-        {
-          "label": "Flash",
-          "version": "v1.22c_sfw_ru1",
-          "url": "https://flash.mare.by/g?id=173",
-          "buttonText": "Play",
-          "mirrors": [],
-          "md5": "8D889090D9FBC9C6EE8F5B2CCD311871"
-        },
-        {
-          "label": "Windows",
-          "version": "v1.22b",
-          "url": "https://games.mare.by/222",
-          "buttonText": "Download",
-          "mirrors": [
-            {
-              "url": "https://mlpgames.mariusdavid.fr/222",
-              "label": "Scrogne"
-            },
-            {
-              "url": "https://t.me/ponygamesarchive/585",
-              "label": "telegram"
-            },
-            {
-              "url": "https://mlpgames.cloppad.com/222",
-              "label": "Autumn"
-            }
-          ],
-          "md5": "E157A85566F13359C064CE6DABFA4A37"
-        },
-        {
-          "label": "Flash",
-          "version": "Alpha 1.22b",
+          "version": "Alpha 1.22b(eng)",
           "url": "https://games.mare.by/1680",
           "buttonText": "Download",
           "mirrors": [
@@ -11716,14 +11636,127 @@
         },
         {
           "label": "Flash",
-          "version": "Alpha 1.22b",
+          "version": "Alpha 1.22b(eng)",
           "url": "https://flash.mare.by/g?id=1680",
           "buttonText": "Play",
-          "mirrors": [],
+          "type": "web",
           "md5": "17B5CC5F1673405463EC409FD11BCD0E"
         }
       ],
-      "screenshots": []
+      "screenshots": [
+        "/s/2745/1.jpg",
+        "/s/2745/2.jpg",
+        "/s/2745/3.webp",
+        "/s/2745/4.png",
+        "/s/2745/5.png"
+      ],
+      "removedBuilds": [
+        {
+          "build": "173",
+          "trash": "/_removed/173",
+          "at": "2026-12-19 10:09",
+          "by": "GuessWho",
+          "downloads": [
+            {
+              "label": "Flash",
+              "version": "v1.22c_sfw_ru1",
+              "url": "https://games.mare.by/173",
+              "buttonText": "Download",
+              "mirrors": [
+                {
+                  "url": "https://mlpgames.mariusdavid.fr/173",
+                  "label": "Scrogne"
+                },
+                {
+                  "url": "https://t.me/ponygamesarchive/444",
+                  "label": "telegram"
+                },
+                {
+                  "url": "https://mlpgames.cloppad.com/173",
+                  "label": "Autumn"
+                }
+              ],
+              "md5": "8D889090D9FBC9C6EE8F5B2CCD311871"
+            },
+            {
+              "label": "Flash",
+              "version": "v1.22c_sfw_ru1",
+              "url": "https://flash.mare.by/g?id=173",
+              "buttonText": "Play",
+              "mirrors": [],
+              "md5": "8D889090D9FBC9C6EE8F5B2CCD311871"
+            }
+          ],
+          "flashTrash": "/_removed/173-20261219100944"
+        },
+        {
+          "build": "171",
+          "trash": "/_removed/171",
+          "at": "2026-12-19 10:16",
+          "by": "GuessWho",
+          "downloads": [
+            {
+              "label": "Flash",
+              "version": "1-22c-ru",
+              "url": "https://games.mare.by/171",
+              "buttonText": "Download",
+              "mirrors": [
+                {
+                  "url": "https://mlpgames.mariusdavid.fr/171",
+                  "label": "Scrogne"
+                },
+                {
+                  "url": "https://t.me/ponygamesarchive/443",
+                  "label": "telegram"
+                },
+                {
+                  "url": "https://mlpgames.cloppad.com/171",
+                  "label": "Autumn"
+                }
+              ],
+              "md5": "19B9851494ECC05D3B6A1F4027B4246B"
+            },
+            {
+              "label": "Flash",
+              "version": "1-22c-ru",
+              "url": "https://flash.mare.by/g?id=171",
+              "buttonText": "Play",
+              "mirrors": [],
+              "md5": "19B9851494ECC05D3B6A1F4027B4246B"
+            }
+          ],
+          "flashTrash": "/_removed/171-20261219101639"
+        },
+        {
+          "build": "222",
+          "trash": "/_removed/222",
+          "at": "2026-12-19 11:39",
+          "by": "GuessWho",
+          "downloads": [
+            {
+              "label": "Windows",
+              "version": "v1.22b",
+              "url": "https://games.mare.by/222",
+              "buttonText": "Download",
+              "mirrors": [
+                {
+                  "url": "https://mlpgames.mariusdavid.fr/222",
+                  "label": "Scrogne"
+                },
+                {
+                  "url": "https://t.me/ponygamesarchive/585",
+                  "label": "telegram"
+                },
+                {
+                  "url": "https://mlpgames.cloppad.com/222",
+                  "label": "Autumn"
+                }
+              ],
+              "md5": "E157A85566F13359C064CE6DABFA4A37"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 199,
@@ -12059,11 +12092,52 @@
       "playtime": "Unknown",
       "status": "Released",
       "engine": "Ren\u0027Py",
-      "platforms": [],
+      "platforms": [
+        "Windows",
+        "Linux",
+        "OSX"
+      ],
       "url": "https://robindaydream.itch.io/the-difference-between-us",
       "releaseDate": "2017-03-29",
       "dateAdded": "2026-04-08",
-      "downloads": null,
+      "downloads": [
+        {
+          "label": "Windows",
+          "version": "release",
+          "url": "https://games.mare.by/2629",
+          "buttonText": "Download",
+          "mirrors": [
+            {
+              "url": "https://t.me/ponygamesarchive/4058",
+              "label": "telegram"
+            }
+          ]
+        },
+        {
+          "label": "Linux",
+          "version": "release",
+          "url": "https://games.mare.by/2630",
+          "buttonText": "Download",
+          "mirrors": [
+            {
+              "url": "https://t.me/ponygamesarchive/4056",
+              "label": "telegram"
+            }
+          ]
+        },
+        {
+          "label": "OSX",
+          "version": "release",
+          "url": "https://games.mare.by/2631",
+          "buttonText": "Download",
+          "mirrors": [
+            {
+              "url": "https://t.me/ponygamesarchive/4057",
+              "label": "telegram"
+            }
+          ]
+        }
+      ],
       "screenshots": []
     },
     {
@@ -19188,29 +19262,45 @@
       "id": 520,
       "title": "Pony Space",
       "author": [
-        "?"
+        "FlufflePuff622 / mixermike622"
       ],
-      "thumbnail": "/assets/gamarenopic2.jpg",
-      "shortDescription": "",
-      "fullDescription": "",
+      "thumbnail": "/s/2743/0.png",
+      "shortDescription": "Dead Space inspired game.",
+      "fullDescription": "Dead Space inspired game.",
       "tags": [
         {
-          "label": "NSFW",
+          "label": "Horror",
+          "type": "Genre"
+        },
+        {
+          "label": "Action",
+          "type": "Genre"
+        },
+        {
+          "label": "Shooter",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "Gore",
           "type": "warning"
         }
       ],
       "characters": [
-        "Unknown"
+        "M6"
       ],
       "playtime": "Unknown",
       "status": "Released",
-      "engine": "Unknown",
+      "engine": "Flash",
       "platforms": [
         "Flash"
       ],
-      "url": "https://mlp-gaming.fandom.com/wiki/Pony_Space",
+      "url": "https://www.deviantart.com/flufflepuff622/art/Pony-Space-BETA-v0.35-267147708",
       "releaseDate": "2011-11-04",
-      "dateAdded": "2026-04-23",
+      "dateAdded": "2026-12-16",
       "downloads": [
         {
           "label": "Flash",
@@ -19234,7 +19324,6 @@
           "version": "BETA v0.35",
           "url": "https://flash.mare.by/g?id=2321",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "C4C7883A12E8C2B26684A09B06B72103"
         }
       ],
@@ -20689,7 +20778,7 @@
       "title": "Banned [FOREVER]",
       "author": [
         "Pokehidden",
-        "StaSyaN(\u043F\u0435\u0440\u0435\u0432\u043E\u0434)"
+        "stsyn (ru translation)"
       ],
       "thumbnail": "/s/102/0.jpg",
       "shortDescription": "",
@@ -20704,16 +20793,16 @@
           "type": "Genre"
         },
         {
-          "label": "Gore",
-          "type": "warning"
+          "label": "2D",
+          "type": "Other"
         },
         {
           "label": "NSFW",
           "type": "warning"
         },
         {
-          "label": "2D",
-          "type": "Other"
+          "label": "Gore",
+          "type": "warning"
         }
       ],
       "characters": [
@@ -20756,12 +20845,10 @@
           "version": "alpha ?.? ru",
           "url": "https://flash.mare.by/g?id=175",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "30E7F94D94515A884583BE59C233B73E"
         },
         {
           "label": "Flash",
-          "version": "",
           "url": "https://games.mare.by/1639",
           "buttonText": "Download",
           "mirrors": [
@@ -20778,10 +20865,8 @@
         },
         {
           "label": "Flash",
-          "version": "",
           "url": "https://flash.mare.by/g?id=1639",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "193B7D05F866B4373981FB61FBA72802"
         }
       ],
@@ -20917,11 +21002,11 @@
       "author": [
         "Mittsies",
         "Yoditax",
-        "StaSyaN(\u043F\u0435\u0440\u0435\u0432\u043E\u0434)"
+        "stsyn(ru translation)"
       ],
-      "thumbnail": "/s/104/0.jpg",
-      "shortDescription": "",
-      "fullDescription": "",
+      "thumbnail": "/s/104/0.webp",
+      "shortDescription": "Codes: Mirror (self-cest) changeling (extra menu)...",
+      "fullDescription": "Codes:\n\nMirror (self-cest)\n\nchangeling (extra menu)\n\ndoggystyle (extra sex scene)\n\nmegalewd (extra fetish items)",
       "tags": [
         {
           "label": "2D",
@@ -20933,7 +21018,8 @@
         }
       ],
       "characters": [
-        "M6"
+        "M6",
+        "Secondary Cast"
       ],
       "playtime": "Unknown",
       "status": "Released",
@@ -20941,7 +21027,7 @@
       "platforms": [
         "Flash"
       ],
-      "url": "https://f95zone.to/threads/fillyfuckfiesta-v1-02-alpha-mittsies.72039/",
+      "url": "https://www.newgrounds.com/portal/view/686692",
       "releaseDate": "2016",
       "dateAdded": "2026-04-28",
       "downloads": [
@@ -20971,7 +21057,6 @@
           "version": "1.01ru",
           "url": "https://flash.mare.by/g?id=178",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "D621E814FF8C9F70AFA013F93BDB29DF"
         },
         {
@@ -21000,7 +21085,6 @@
           "version": "1.01",
           "url": "https://flash.mare.by/g?id=180",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "402EB4BD6B3A88AE94113AC1CA6874B8"
         },
         {
@@ -21029,11 +21113,14 @@
           "version": "1.02",
           "url": "https://flash.mare.by/g?id=181",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "0820BF0EEFFF1FF5384F6B6A7532043C"
         }
       ],
-      "screenshots": []
+      "screenshots": [
+        "/s/104/1.webp",
+        "/s/104/2.webp",
+        "/s/104/3.jpg"
+      ]
     },
     {
       "id": 649,
@@ -32214,17 +32301,21 @@
       "author": [
         "Skunkfrakker"
       ],
-      "thumbnail": "/assets/gamarenopic3.jpg",
-      "shortDescription": "",
-      "fullDescription": "",
+      "thumbnail": "/s/2744/0.png",
+      "shortDescription": "Besti: an interactive vr and 2d simulation for adults.",
+      "fullDescription": "Besti is designed to be an advanced relationship simulator that is not bound to \u0022normal\u0022 sexual interest expectations. Written and designed by Skunkfrakker - a member of the furry community for over 20 years - Besti is designed to appeal to people who are often ignored by the higher-end of the adult industry.",
       "tags": [
-        {
-          "label": "3D",
-          "type": "Other"
-        },
         {
           "label": "Point \u0026 Click",
           "type": "Genre"
+        },
+        {
+          "label": "Social",
+          "type": "Genre"
+        },
+        {
+          "label": "3D",
+          "type": "Other"
         },
         {
           "label": "NSFW",
@@ -32239,9 +32330,9 @@
       "engine": "Unity",
       "platforms": [
         "Windows",
+        "Android",
         "VR",
-        "Source code",
-        "Android"
+        "Source code"
       ],
       "url": "https://besti.love/",
       "releaseDate": "2016-07-26",
@@ -33172,7 +33263,10 @@
           "md5": "3B91DEB7313E0691A3A35511F646B6A6"
         }
       ],
-      "screenshots": []
+      "screenshots": [
+        "/s/2744/1.jpg",
+        "/s/2744/2.webp"
+      ]
     },
     {
       "id": 840,
@@ -76729,12 +76823,12 @@
       "fullDescription": "",
       "tags": [
         {
-          "label": "2D",
-          "type": "Other"
-        },
-        {
           "label": "Humor",
           "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
         },
         {
           "label": "NSFW",
@@ -76746,7 +76840,7 @@
         "OC"
       ],
       "playtime": "\u003C5 min",
-      "status": "In Development",
+      "status": "Released",
       "engine": "Flash",
       "platforms": [
         "Flash"
@@ -76781,7 +76875,6 @@
           "version": "1.0",
           "url": "https://flash.mare.by/g?id=1199",
           "buttonText": "Play",
-          "mirrors": [],
           "md5": "6FFBBF228968C18053385604AE9B707E"
         }
       ],
@@ -78712,6 +78805,153 @@
               "label": "Autumn"
             }
           ]
+        },
+        {
+          "label": "Windows",
+          "version": "0.3.0",
+          "url": "https://games.mare.by/2601",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Linux",
+          "version": "0.3.0",
+          "url": "https://games.mare.by/2602",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "VR",
+          "version": "0.3.0",
+          "url": "https://games.mare.by/2603",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "VR",
+          "version": "0.3.0 (additional files for vr)",
+          "url": "https://games.mare.by/2604",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Source code",
+          "version": "0.3.0",
+          "url": "https://games.mare.by/2605",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Windows",
+          "version": "0.3.1",
+          "url": "https://games.mare.by/2606",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Linux",
+          "version": "0.3.1",
+          "url": "https://games.mare.by/2607",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "VR",
+          "version": "0.3.1",
+          "url": "https://games.mare.by/2608",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "VR",
+          "version": "0.3.1 (additional files for vr)",
+          "url": "https://games.mare.by/2609",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Source code",
+          "version": "0.3.1",
+          "url": "https://games.mare.by/2611",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Windows",
+          "version": "0.3.1.1 diff",
+          "url": "https://games.mare.by/2612",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Linux",
+          "version": "0.3.1.1 diff",
+          "url": "https://games.mare.by/2613",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "VR",
+          "version": "0.3.1.1",
+          "url": "https://games.mare.by/2614",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Windows",
+          "version": "0.3.3.2",
+          "url": "https://games.mare.by/2616",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Linux",
+          "version": "0.3.3.2",
+          "url": "https://games.mare.by/2617",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Windows",
+          "version": "0.3.3.3 nightly from 0.3.3.2",
+          "url": "https://games.mare.by/2620",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Linux",
+          "version": "0.3.3.3 nightly from 0.3.3.2",
+          "url": "https://games.mare.by/2621",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Windows",
+          "version": "0.3.3.2612070512 nightly from 0.3.3.3",
+          "url": "https://games.mare.by/2619",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Linux",
+          "version": "0.3.3.2612070512 nightly from 0.3.3.3",
+          "url": "https://games.mare.by/2618",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Source code",
+          "version": "0.3.3.5",
+          "url": "https://games.mare.by/2615",
+          "buttonText": "Download",
+          "mirrors": []
+        },
+        {
+          "label": "Source code",
+          "version": "0.4.0.2612132121 nightl",
+          "url": "https://games.mare.by/2622",
+          "buttonText": "Download",
+          "mirrors": []
         }
       ],
       "screenshots": [
@@ -128476,6 +128716,907 @@
       "screenshots": [
         "/s/973/1.png",
         "/s/973/2.png"
+      ]
+    },
+    {
+      "id": 2715,
+      "title": "Fluttered Concussion",
+      "author": [
+        "Zeka10000/Dierita"
+      ],
+      "thumbnail": "/assets/gamarenopic1.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Action",
+          "type": "Genre"
+        },
+        {
+          "label": "jRPG",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "Horror",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "M6",
+        "CMC"
+      ],
+      "playtime": "30m-2h",
+      "status": "Released",
+      "engine": "RPGMaker",
+      "platforms": [],
+      "url": "https://gamejolt.com/games/totally_not_flutter_island/1009624",
+      "releaseDate": "2025-09-18",
+      "dateAdded": "2026-12-15",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2716,
+      "title": "Spectral Sight\u0027s Cutie Mark",
+      "author": [
+        "Timid Tracks"
+      ],
+      "thumbnail": "/assets/gamarenopic2.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        }
+      ],
+      "characters": [
+        "OC"
+      ],
+      "playtime": "5m-30m",
+      "status": "Released",
+      "engine": "Ren\u0027Py",
+      "platforms": [],
+      "url": "https://askfaithpony.tumblr.com/post/117305291968/the-game-is-done-just-click-the-picture-to-go-to",
+      "releaseDate": "2015-04-24",
+      "dateAdded": "2026-12-17",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2718,
+      "title": "Twilight and Iron Legion",
+      "author": [],
+      "thumbnail": "/assets/gamarenopic1.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [],
+      "characters": [
+        "Unknown"
+      ],
+      "playtime": "Unknown",
+      "status": "In Development",
+      "engine": "Unknown",
+      "platforms": [
+        "Windows"
+      ],
+      "url": "",
+      "releaseDate": "",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "Windows",
+          "version": "",
+          "url": "https://games.mare.by/2664",
+          "buttonText": "Download",
+          "mirrors": [
+            {
+              "url": "https://t.me/ponygamesarchive/4045",
+              "label": "telegram"
+            }
+          ]
+        }
+      ],
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2719,
+      "title": "Welcome to Honeycomb Grove!",
+      "author": [
+        "Cafe Hiland"
+      ],
+      "thumbnail": "/assets/gamarenopic2.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        }
+      ],
+      "characters": [
+        "OC"
+      ],
+      "playtime": "30m-2h",
+      "status": "In Development",
+      "engine": "Ren\u0027Py",
+      "platforms": [
+        "Windows",
+        "OSX"
+      ],
+      "url": "https://cafe-hiland.itch.io/honeycomb-grove",
+      "releaseDate": "2026-03-23",
+      "dateAdded": "2026-12-17",
+      "downloads": [
+        {
+          "label": "Windows",
+          "version": "1.0",
+          "url": "https://games.mare.by/2665",
+          "buttonText": "Download",
+          "mirrors": [
+            {
+              "url": "https://t.me/ponygamesarchive/4054",
+              "label": "telegram"
+            }
+          ]
+        },
+        {
+          "label": "OSX",
+          "version": "1.0",
+          "url": "https://games.mare.by/2666",
+          "buttonText": "Download",
+          "mirrors": [
+            {
+              "url": "https://t.me/ponygamesarchive/4053",
+              "label": "telegram"
+            }
+          ]
+        }
+      ],
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2720,
+      "title": "Luna and Celestia\u0027s Game Night",
+      "author": [
+        "Seltiox"
+      ],
+      "thumbnail": "/assets/gamarenopic3.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Point \u0026 Click",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "NSFW",
+          "type": "warning"
+        }
+      ],
+      "characters": [
+        "Secondary Cast"
+      ],
+      "playtime": "5m-30m",
+      "status": "Released",
+      "engine": "Godot",
+      "platforms": [],
+      "url": "https://seltiox.itch.io/luna-and-celestias-game-night",
+      "releaseDate": "2025-10-27",
+      "dateAdded": "2026-12-17",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2721,
+      "title": "Winter\u0027s Big Round Adventure",
+      "author": [
+        "Light"
+      ],
+      "thumbnail": "/assets/gamarenopic1.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
+        },
+        {
+          "label": "Point \u0026 Click",
+          "type": "Genre"
+        },
+        {
+          "label": "NSFW",
+          "type": "warning"
+        }
+      ],
+      "characters": [
+        "OC"
+      ],
+      "playtime": "30m-2h",
+      "status": "In Development",
+      "engine": "Godot",
+      "platforms": [],
+      "url": "https://lightsaga.itch.io/winters-big-round-adventure",
+      "releaseDate": "2024-02-29",
+      "dateAdded": "2026-12-17",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2722,
+      "title": "My Pony Surprise Party",
+      "author": [
+        "Jmkit"
+      ],
+      "thumbnail": "/assets/gamarenopic2.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Point \u0026 Click",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "Casual",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "M6"
+      ],
+      "playtime": "5m-30m",
+      "status": "Released",
+      "engine": "HTML5",
+      "platforms": [],
+      "url": "https://www.jmkit.com/games/my-pony-surprise-party",
+      "releaseDate": "2025",
+      "dateAdded": "2026-12-17",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2723,
+      "title": "Boop Fluttershy!",
+      "author": [
+        "Kelpy Eepy"
+      ],
+      "thumbnail": "/assets/gamarenopic3.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "Clicker",
+          "type": "Genre"
+        },
+        {
+          "label": "Casual",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "M6"
+      ],
+      "playtime": "\u003C5 min",
+      "status": "Released",
+      "engine": "HTML5",
+      "platforms": [],
+      "url": "https://kelpy-eepy.itch.io/boop-fluttershy",
+      "releaseDate": "2026-06-27",
+      "dateAdded": "2026-12-17",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2724,
+      "title": "Stygian Disharmony",
+      "author": [
+        "Alex6886"
+      ],
+      "thumbnail": "/assets/gamarenopic1.jpg",
+      "shortDescription": "Stygian Disharmony is a Non-Profit Danganronpa Fan...",
+      "fullDescription": "Stygian Disharmony is a Non-Profit Danganronpa Fangame, set in the universe of My Little Pony: Friendship Is Magic. It\u0027s intended to stay true to the gameplay and feel of the original Danganronpa games while putting a different spin through the story and characters.",
+      "tags": [
+        {
+          "label": "Puzzle",
+          "type": "Genre"
+        },
+        {
+          "label": "3D",
+          "type": "Other"
+        },
+        {
+          "label": "Detective",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "Secondary Cast"
+      ],
+      "playtime": "Unknown",
+      "status": "Upcoming",
+      "engine": "Unknown",
+      "platforms": [],
+      "url": "https://www.youtube.com/watch?v=0pDV-XVqL9c",
+      "releaseDate": "",
+      "dateAdded": "2026-12-17",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2725,
+      "title": "Part Time Job",
+      "author": [
+        "Yumi-And-ZB"
+      ],
+      "thumbnail": "/assets/gamarenopic2.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "Horror",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "M6",
+        "OC"
+      ],
+      "playtime": "2h-4h",
+      "status": "Released",
+      "engine": "Ren\u0027Py",
+      "platforms": [],
+      "url": "https://yumi-and-zb.deviantart.com/art/My-Little-Pony-Game-RELEASED-402255225",
+      "releaseDate": "2013-09-23",
+      "dateAdded": "2026-12-17",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2726,
+      "title": "A Derpy Snowfall",
+      "author": [
+        "YoshiGreenwater"
+      ],
+      "thumbnail": "/assets/gamarenopic3.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "Racing",
+          "type": "Genre"
+        },
+        {
+          "label": "Casual",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "Background"
+      ],
+      "playtime": "5m-30m",
+      "status": "Released",
+      "engine": "Godot",
+      "platforms": [],
+      "url": "https://yoshigreenwater.itch.io/a-derpy-snowfall",
+      "releaseDate": "2026-06-30",
+      "dateAdded": "2026-12-17",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2727,
+      "title": "My Little Sweet Heart: Story of Double Diamond",
+      "author": [
+        "Parnkung"
+      ],
+      "thumbnail": "/assets/gamarenopic1.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        }
+      ],
+      "characters": [
+        "Background"
+      ],
+      "playtime": "2h-4h",
+      "status": "Released",
+      "engine": "Ren\u0027Py",
+      "platforms": [],
+      "url": "https://www.deviantart.com/parnkung/art/My-Little-Sweet-Heart-Story-of-DD-link-in-here-579932916",
+      "releaseDate": "2015-12-24",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2728,
+      "title": "Lights in the Sky",
+      "author": [
+        "Brony Fan Fair"
+      ],
+      "thumbnail": "/assets/gamarenopic2.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        }
+      ],
+      "characters": [
+        "OC"
+      ],
+      "playtime": "5m-30m",
+      "status": "Released",
+      "engine": "Ren\u0027Py",
+      "platforms": [],
+      "url": "http://bronyfanfair.com/",
+      "releaseDate": "2013-06-25",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2729,
+      "title": "Leading by Example/The Principals Bimbofication",
+      "author": [
+        "Annon"
+      ],
+      "thumbnail": "/assets/gamarenopic3.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "NSFW",
+          "type": "warning"
+        }
+      ],
+      "characters": [
+        "M6",
+        "Secondary Cast"
+      ],
+      "playtime": "5m-30m",
+      "status": "Released",
+      "engine": "Ren\u0027Py",
+      "platforms": [],
+      "url": "https://annon.itch.io/the-principals-bimbofication-a-kinetic-visual-novel",
+      "releaseDate": "2023-08-16",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2730,
+      "title": "I Can\u0027t Believe These Ponies Are So Terrible!",
+      "author": [],
+      "thumbnail": "/assets/gamarenopic1.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [],
+      "characters": [
+        "Unknown"
+      ],
+      "playtime": "Unknown",
+      "status": "Released",
+      "engine": "Unknown",
+      "platforms": [],
+      "url": "",
+      "releaseDate": "",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2731,
+      "title": "Equestria:Death Virus",
+      "author": [
+        "DVIGATEL"
+      ],
+      "thumbnail": "/assets/gamarenopic2.jpg",
+      "shortDescription": "\u041D\u043E\u0432\u0435\u043B\u043B\u0430 \u043F\u043E \u043F\u043E\u043D\u0438 \u0432\u0438\u0440\u0443\u0441\u0443, \u0437\u0430\u043A\u0438\u043D\u0443\u0442\u0430 \u043A\u0430\u043A \u0442\u043E\u043B\u044C\u043A\u043E \u0445\u0430\u0439\u043F \u043F...",
+      "fullDescription": "\u041D\u043E\u0432\u0435\u043B\u043B\u0430 \u043F\u043E \u043F\u043E\u043D\u0438 \u0432\u0438\u0440\u0443\u0441\u0443, \u0437\u0430\u043A\u0438\u043D\u0443\u0442\u0430 \u043A\u0430\u043A \u0442\u043E\u043B\u044C\u043A\u043E \u0445\u0430\u0439\u043F \u043F\u0440\u043E\u0448\u0451\u043B.",
+      "tags": [
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "Horror",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "M6",
+        "CMC"
+      ],
+      "playtime": "30m-2h",
+      "status": "In Development",
+      "engine": "Ren\u0027Py",
+      "platforms": [],
+      "url": "https://dvigatel.itch.io/equestriadeath-virus",
+      "releaseDate": "2024-03-09",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2732,
+      "title": "\u041F\u043E\u043D\u0438 \u0412\u0438\u0440\u0443\u0441 / Pony Virus",
+      "author": [
+        "Amai Ven"
+      ],
+      "thumbnail": "/assets/gamarenopic3.jpg",
+      "shortDescription": "\u041E\u0447\u0435\u0440\u0435\u0434\u043D\u043E\u0439 \u043F\u043E\u043D\u0438 \u0432\u0438\u0440\u0443\u0441",
+      "fullDescription": "\u041E\u0447\u0435\u0440\u0435\u0434\u043D\u043E\u0439 \u043F\u043E\u043D\u0438 \u0432\u0438\u0440\u0443\u0441",
+      "tags": [
+        {
+          "label": "Visual Novel",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        }
+      ],
+      "characters": [
+        "OC"
+      ],
+      "playtime": "30m-2h",
+      "status": "Released",
+      "engine": "Ren\u0027Py",
+      "platforms": [],
+      "url": "https://boosty.to/amai",
+      "releaseDate": "2024-01-14",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2733,
+      "title": "Fallout Equestria: Rampage, the DDR RPG",
+      "author": [
+        "Debut95"
+      ],
+      "thumbnail": "/assets/gamarenopic1.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "jRPG",
+          "type": "Genre"
+        },
+        {
+          "label": "Adventure",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "OC"
+      ],
+      "playtime": "30m-2h",
+      "status": "Released",
+      "engine": "RPGMaker",
+      "platforms": [],
+      "url": "https://debut95.itch.io/rampage",
+      "releaseDate": "2023-10-15",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2734,
+      "title": "Fallout Equestria: Maker",
+      "author": [
+        "Debut95"
+      ],
+      "thumbnail": "/assets/gamarenopic2.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "jRPG",
+          "type": "Genre"
+        },
+        {
+          "label": "Sandbox",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "Other"
+      ],
+      "playtime": "Unknown",
+      "status": "Released",
+      "engine": "RPGMaker",
+      "platforms": [],
+      "url": "https://debut95.itch.io/fallout-equestria-maker",
+      "releaseDate": "2023-06-07",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2735,
+      "title": "Pip and Tia: Fallout Equestria",
+      "author": [
+        "Debut95"
+      ],
+      "thumbnail": "/assets/gamarenopic3.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "jRPG",
+          "type": "Genre"
+        },
+        {
+          "label": "Open World",
+          "type": "Genre"
+        },
+        {
+          "label": "Simulation",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "OC",
+        "Secondary Cast"
+      ],
+      "playtime": "30m-2h",
+      "status": "Released",
+      "engine": "RPGMaker",
+      "platforms": [],
+      "url": "https://debut95.itch.io/pip-and-tia-fallout-equestria",
+      "releaseDate": "2020-12-11",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2736,
+      "title": "Making a Pie: Gala",
+      "author": [
+        "Crow_Prince_"
+      ],
+      "thumbnail": "/assets/gamarenopic1.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [
+        {
+          "label": "Adventure",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "Social",
+          "type": "Genre"
+        }
+      ],
+      "characters": [
+        "OC"
+      ],
+      "playtime": "30m-2h",
+      "status": "Released",
+      "engine": "RPGMaker",
+      "platforms": [],
+      "url": "https://crowprince.itch.io/making-a-pie-gala",
+      "releaseDate": "2025-02-07",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2737,
+      "title": "Twilight Sparkle\u0027s Magical Crossover Adventure",
+      "author": [],
+      "thumbnail": "/assets/gamarenopic2.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [],
+      "characters": [
+        "Unknown"
+      ],
+      "playtime": "Unknown",
+      "status": "Released",
+      "engine": "Unknown",
+      "platforms": [],
+      "url": "",
+      "releaseDate": "",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2739,
+      "title": "game 1",
+      "author": [],
+      "thumbnail": "/assets/gamarenopic1.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [],
+      "characters": [
+        "Unknown"
+      ],
+      "playtime": "Unknown",
+      "status": "Released",
+      "engine": "Unknown",
+      "platforms": [],
+      "url": "",
+      "releaseDate": "",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2740,
+      "title": "game 2",
+      "author": [],
+      "thumbnail": "/assets/gamarenopic2.jpg",
+      "shortDescription": "",
+      "fullDescription": "",
+      "tags": [],
+      "characters": [
+        "Unknown"
+      ],
+      "playtime": "Unknown",
+      "status": "Released",
+      "engine": "Unknown",
+      "platforms": [],
+      "url": "",
+      "releaseDate": "",
+      "dateAdded": "2026-12-18",
+      "downloads": null,
+      "screenshots": [],
+      "hidden": true
+    },
+    {
+      "id": 2741,
+      "title": "Super Lesbian Horse RPG!",
+      "author": [
+        "Bobby Schroeder"
+      ],
+      "thumbnail": "/s/2741/0.jpg",
+      "shortDescription": "A humorous RPG game featuring characters from the...",
+      "fullDescription": "A humorous RPG game featuring characters from the My Little Pony universe. Despite its provocative title, it doesn\u2019t contain anything particularly scary, except for an encouraging kiss on the cheek.\n\nStory \nFluttershy wakes up one morning to visit her friend Rainbow Dash in the town of Ponette. After exchanging a kiss, the horses decide to go on a date. Unfortunately, their plans are interrupted by Twilight Sparkle, the princess of Ponyville, who is toying with Rainbow Dash\u2019s basement and turning it into a dungeon for the sake of \u201Cfriendship experience\u201D. \n\nAfter the three ponies reach the end of the long, overly straight corridor, they will realize that something is wrong. The underground leads somewhere deeper than Twilight did; reality has begun to distort, and powerful monsters have appeared. What will happen next to the three little ponies?",
+      "tags": [
+        {
+          "label": "RPG",
+          "type": "Genre"
+        },
+        {
+          "label": "jRPG",
+          "type": "Genre"
+        },
+        {
+          "label": "2D",
+          "type": "Other"
+        },
+        {
+          "label": "G4",
+          "type": "Other"
+        }
+      ],
+      "characters": [
+        "M6"
+      ],
+      "playtime": "10h\u002B",
+      "status": "Released",
+      "engine": "RPGMaker",
+      "platforms": [
+        "Windows"
+      ],
+      "url": "",
+      "releaseDate": "2013-12-29",
+      "dateAdded": "2026-12-19",
+      "downloads": [
+        {
+          "label": "Windows",
+          "url": "https://drive.google.com/file/d/0B6RP8_kTEga3LXc4VjJISTQ2djg/view?usp=sharing\u0026resourcekey=0-RZkuN4vdvnQPitbF8X6mSA",
+          "buttonText": "Download",
+          "type": "download"
+        },
+        {
+          "label": "Windows Rus",
+          "url": "https://cdn.stsyn.art/tumblr/flashes/super_lesbian_horse_rpg_ru_1.1.zip",
+          "buttonText": "Download",
+          "type": "download"
+        }
+      ],
+      "screenshots": [
+        "/s/2741/1.jpg",
+        "/s/2741/2.jpg",
+        "/s/2741/3.jpg",
+        "/s/2741/4.jpg"
       ]
     }
   ]
