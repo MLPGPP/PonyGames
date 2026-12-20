@@ -65,7 +65,7 @@ if ($queue || $preview) {
     }
 }
 $kindNames = ['update' => ['game update', 'game updates'], 'reply' => ['reply', 'replies'], 'mod' => ['moderator message', 'moderator messages'],
-    'sub' => ['submission', 'submissions'], 'tip' => ['bounty update', 'bounty updates'], 'req' => ['request update', 'request updates']];
+    'sub' => ['submission', 'submissions'], 'tip' => ['bounty update', 'bounty updates'], 'req' => ['request update', 'request updates'], 'news' => ['message from the team', 'messages from the team']];
 $bar = function (int $n, int $max): string {
     $pct = $max > 0 ? min(100, (int)round($n / $max * 100)) : 0;
     return '<span class="mail-bar"><span style="width:' . $pct . '%"' . ($pct >= 90 ? ' class="full"' : '') . '></span></span>';

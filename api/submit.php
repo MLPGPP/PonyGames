@@ -188,15 +188,38 @@ try {
     $links = [];
     $types = (array)($_POST['link_type'] ?? []);
     $labels = (array)($_POST['link_label'] ?? []);
+    $versions = (array)($_POST['link_version'] ?? []);
     $urls = (array)($_POST['link_url'] ?? []);
+    // each version's own details (status, release date, age restriction, creators); a form without
+    // them (an old page still open) keeps what the game has
+    $hasDetails = isset($_POST['link_status']);
+    $curDetails = [];
+    if (!$hasDetails && $kind === 'edit' && isset($game)) foreach (game_form_values($game)['links'] as $cl) $curDetails[$cl['url']] = array_intersect_key($cl, array_flip(['status', 'released', 'age', 'author']));
     foreach ($urls as $i => $u) {
         $u = trim((string)$u);
         if ($u === '') continue;
         if (!$url($u)) fail('One of the links doesn\'t look like a web address (it should start with https://).', 400, 'links');
         $t = (string)($types[$i] ?? 'download');
-        $links[] = ['type' => isset(SUBMIT_LINK_TYPES[$t]) ? $t : 'download', 'label' => mb_substr(trim((string)($labels[$i] ?? '')), 0, 40), 'url' => $u];
+        $t = isset(SUBMIT_LINK_TYPES[$t]) ? $t : 'download';
+        // a version only for what can be played or downloaded
+        $ver = in_array($t, ['download', 'play', 'source'], true) ? mb_substr(trim((string)($versions[$i] ?? '')), 0, 30) : '';
+        $det = ['status' => '', 'released' => '', 'age' => '', 'author' => ''];
+        if (in_array($t, ['download', 'play', 'source'], true)) {
+            if (!$hasDetails) $det = ($curDetails[$u] ?? []) + $det;
+            else {
+                $st = (string)($_POST['link_status'][$i] ?? '');
+                if (isset(VERSION_STATUSES[$st])) $det['status'] = $st;
+                $rel = trim((string)($_POST['link_released'][$i] ?? ''));
+                if ($rel !== '' && !preg_match('/^\d{4}(-\d{2}(-\d{2})?)?$/', $rel)) fail('A release date should look like 2019, 2019-05 or 2019-05-01.', 400, 'links');
+                $det['released'] = $rel;
+                $det['age'] = mb_substr(trim((string)($_POST['link_age'][$i] ?? '')), 0, 20);
+                $det['author'] = implode(', ', array_values(array_unique(array_filter(array_map(fn($x) => mb_substr(trim($x), 0, 80), explode(',', (string)($_POST['link_author'][$i] ?? '')))))));
+            }
+        }
+        $links[] = ['type' => $t, 'label' => mb_substr(trim((string)($labels[$i] ?? '')), 0, 40), 'url' => $u, 'version' => $ver] + $det;
     }
-    if (count($links) > 20) fail('Please share at most 20 links.', 400, 'links');
+    // no limit for a normal game (some have many versions); only a guard against a form filled by a bot
+    if (count($links) > 1000) fail('That are too many links in one go.', 400, 'links');
     $v['links'] = $links;
 
     // trailers / gameplay videos, one per line: YouTube or a video file
@@ -232,16 +255,45 @@ try {
         }
         // the pictures: new order, removed, cropped or added ones
         $shotOrder = submission_shot_order($game);
-        if (!$changes && !$imageUrls && $shotOrder === null && mb_strlen($note) < 5) {
+        if (!$changes && !$imageUrls && $shotOrder === null && mb_strlen($note) < 5 && !array_filter((array)($_POST['build_token'] ?? []))) {
             fail('You didn\'t change anything yet. Fix the wrong info in the form, or tell us what\'s wrong in the note.', 400, 'note');
         }
         $data = ['changes' => $changes];
     }
     $data['imageUrls'] = $imageUrls;
+
+    // game files the member uploaded (api/submit-build.php): waiting on the file server, no build id yet
+    if (array_filter((array)($_POST['build_token'] ?? []))) {
+        require_once __DIR__ . '/../inc/submit_builds.php';
+        $me = current_user();
+        $ups = $_SESSION['sub_build_uploads'] ?? [];
+        $bLabels = (array)($_POST['build_label'] ?? []);
+        $bVersions = (array)($_POST['build_version'] ?? []);
+        $files = [];
+        foreach ((array)($_POST['build_token'] ?? []) as $i => $t) {
+            $t = (string)$t;
+            $u = $ups[$t] ?? null;
+            if ($t === '' || !$u || !$me || (int)$u['user'] !== (int)$me['id'] || ($u['md5'] ?? '') === '') continue; // not (fully) uploaded
+            $files[] = ['token' => $t, 'name' => $u['name'], 'size' => (int)$u['size'], 'md5' => $u['md5'],
+                'label' => mb_substr(trim((string)($bLabels[$i] ?? '')), 0, 40), 'version' => mb_substr(trim((string)($bVersions[$i] ?? '')), 0, 30)];
+        }
+        if (count($files) > SUBMIT_BUILD_MAX_FILES) fail('At most ' . SUBMIT_BUILD_MAX_FILES . ' files per submission.', 400, 'builds');
+        if ($files) {
+            $data['files'] = $files;
+            $GLOBALS['SUB_FILES_SENT'] = array_column($files, 'token'); // forgotten in the session once the submission is saved
+        }
+    }
     } // end of games and corrections
 
-    if (!rate_ok('submit', 6, 3600) || !rate_ok('submit-day', 25, 86400)) {
-        fail('Thanks for all the help! Please wait a bit before sending more.', 429);
+    // limits: 6 an hour / 25 a day per address; logged-in members 60 an hour / 250 a day per account
+    $rateUser = current_user();
+    if ($rateUser) {
+        $rateKey = 'u' . (int)$rateUser['id'];
+        if (!rate_ok_for($rateKey, 'submit', 60, 3600) || !rate_ok_for($rateKey, 'submit-day', 250, 86400)) {
+            fail('Thanks for all the help! You sent a lot already: please wait a bit before sending more.', 429);
+        }
+    } elseif (!rate_ok('submit', 6, 3600) || !rate_ok('submit-day', 25, 86400)) {
+        fail('Thanks for all the help! Please wait a bit before sending more. Log in to send more: members can send up to 60 an hour (250 a day).', 429);
     }
 
     /* ---------------- pictures ---------------- */
@@ -297,6 +349,7 @@ try {
         ->execute([$kind, $game ? (string)$game['id'] : null, json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                    $note, $isDev ? 1 : 0, $name, $contact, $account ? (int)$account['id'] : null, ip_hash(), time()]);
     discord_submission_new((int)db()->lastInsertId()); // to the moderators' Discord channel, if set up
+    foreach ($GLOBALS['SUB_FILES_SENT'] ?? [] as $t) unset($_SESSION['sub_build_uploads'][$t]); // they belong to the submission now
     reply(['ok' => true], 201);
 } catch (Throwable $e) {
     foreach ($saved as $f) @unlink(uploads_dir() . '/' . $f);

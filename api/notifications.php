@@ -52,14 +52,14 @@ try {
     $items = [];
     foreach ($st->fetchAll() as $n) {
         $g = $games[(string)$n['game_id']] ?? null;
-        if ($n['kind'] === 'sub' || $n['kind'] === 'tip' || $n['kind'] === 'req') {
+        if ($n['kind'] === 'sub' || $n['kind'] === 'tip' || $n['kind'] === 'req' || $n['kind'] === 'news') {
             $items[] = [
                 'id' => (int)$n['id'],
                 'kind' => $n['kind'],
                 'game' => (string)$n['game_id'],
                 'title' => (string)$n['title'],
                 'body' => (string)$n['body'],
-                'link' => (string)($n['link'] ?: ['tip' => '/bounties', 'req' => '/requests'][$n['kind']] ?? '/account#submissions'),
+                'link' => (string)($n['link'] ?: ['tip' => '/bounties', 'req' => '/requests', 'news' => '/account'][$n['kind']] ?? '/account#submissions'),
                 'thumb' => $g['thumbnail'] ?? '/assets/mascot-head.png',
                 'avatar_color' => null,
                 'at' => (int)$n['created_at'],

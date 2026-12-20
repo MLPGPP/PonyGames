@@ -4,18 +4,16 @@
  * The team's own "source" tab, both ways. Its layout stays as it is: one row
  * per build, the id formula in column A, the link and mirror formulas.
  *
- * Sheet -> site (onSheetEdit): after an edit in "source", all rows of that
- * game go to the site, which takes over the edited columns: name, status,
- * engine, source link, age restriction, description, common tags,
- * creator(s), release date, characters, playtime, added, and the builds
- * (version, platform, archive build id, type, mirrors) as its downloads.
- * A new name becomes a new game on the site, with the id the sheet gives it
- * (and "Add them to the site" in the admin adds every name that isn't on the
- * site yet). Changing a name in one row changes it in all rows of that game,
- * so it keeps its id. Deleting rows deletes nothing on the site; the other
- * way round, a download row taken out of a game on the site (not "Remove
- * build") deletes its row here (the game's last row stays, with its build
- * cells emptied), and so does a test build deleted for good.
+ * Sheet -> site (onSheetEdit): only builds the sheet marks as broken, lost or
+ * removed go off the site by themselves. New games and new versions never come
+ * to the site by themselves (the ids in "source" can move when a row is added
+ * above): add them in the admin, Games -> Compare with the sheet ("Games only in
+ * the sheet", "Missing versions"), or "Add versions from the sheet" in a game.
+ * Site -> sheet: a game added on the site gets a row at the bottom (the next id),
+ * a new version of a game a row right below that game's rows (same name, same id).
+ * The script makes no notes in the sheet any more: what the site did is in Admin
+ * -> Log. Old notes: run removeScriptNotes once.
+ *
  * Edits wait until nobody edited that game for SEND_AFTER_MINUTES (3)
  * minutes, so a row can be filled in first; then the game's rows as they are
  * at that moment go to the site (sendWaitingEdits, every minute; "Run"
@@ -211,8 +209,6 @@ function doPost(e) {
     sheet.getRange(1, 1, all.length, header.length).setValues(all);
     format_(sheet, header, rows.length, body.links || {});
     if (tabName === MODS_TAB) formatMods_(sheet, header, rows);
-    sheet.getRange(1, 1).setNote(body.note || ('Filled by pony.games, last update ' + (body.updated || new Date().toISOString()) +
-      '. Changes made in this tab are overwritten by the next update.'));
   } finally {
     lock.releaseLock();
   }
@@ -466,6 +462,12 @@ function blank_(s) {
   return s === '' || s === '?' || s === '~';
 }
 
+/** The same game name: also with other punctuation or case ("Home: Equestria" = "home equestria"), like the site */
+function sameName_(a, b) {
+  const n = function (s) { return String(s).toLowerCase().replace(/[\[\](){}:;,.!?'"“”‘’\-–—_&+\/\\|#~*]+/g, ' ').replace(/\s+/g, ' ').trim(); };
+  return n(a) !== '' && n(a) === n(b);
+}
+
 function same_(a, b) {
   const n = function (s) { return String(s).replace(/\s+/g, ' ').trim().toLowerCase(); };
   return n(a) === n(b);
@@ -500,7 +502,7 @@ function exportGames_() {
     const id = cellText_(line[idCol], tz).trim();
     if (id === '') return;
     const values = {};
-    names.forEach(function (n, c) { if (n && SYNC_COLUMNS.indexOf(n) !== -1) values[n] = cellText_(line[c], tz); });
+    names.forEach(function (n, c) { if (n && (SYNC_COLUMNS.indexOf(n) !== -1 || n === 'additional information')) values[n] = cellText_(line[c], tz); });
     if (!games[id]) { games[id] = { id: id, rows: [] }; order.push(id); }
     games[id].rows.push({ row: FIRST_ROW + i, values: values }); // row: the sheet's row number (shown when comparing)
   });
@@ -723,16 +725,8 @@ function sendWaitingEdits(now) {
       res = { ok: false, error: 'the site could not be reached (' + err + ')' };
     }
     // notes on the edited cells: why the site didn't take it, or cleared when it did
-    const note = function (row, text) {
-      notes.filter(function (n) { return n[0] === row; }).forEach(function (n) {
-        const cells = sheet.getRange(row, n[1], 1, n[2] - n[1] + 1);
-        const old = cells.getNotes()[0];
-        cells.setNotes([old.map(function (x) {
-          if (text) return NOTE_PREFIX + text;
-          return String(x).indexOf(NOTE_PREFIX) === 0 ? '' : x; // someone else's note stays
-        })]);
-      });
-    };
+    // no notes in the sheet any more: what the site did (or refused) is in Admin -> Log on the site
+    const note = function () {};
     if (!res || !res.ok) {
       notes.forEach(function (n) { note(n[0], 'not saved on the site: ' + ((res && res.error) || 'unknown error')); });
       return;
@@ -819,12 +813,7 @@ function onModsEdit_(e) {
   } catch (err) {
     res = { ok: false, error: 'the site could not be reached (' + err + ')' };
   }
-  const note = function (row, text) {
-    const cell = sheet.getRange(row, e.range.getColumn());
-    const old = String(cell.getNote() || '');
-    if (text) cell.setNote(NOTE_PREFIX + text);
-    else if (old.indexOf(NOTE_PREFIX) === 0) cell.setNote('');
-  };
+  const note = function () {}; // no notes in the sheet any more (Admin -> Log on the site)
   if (!res || !res.ok) {
     for (let row = first; row <= last; row++) note(row, 'not saved on the site: ' + ((res && res.error) || 'unknown error'));
     SpreadsheetApp.getActiveSpreadsheet().toast((res && res.error) || 'unknown error', 'Pony Games: not saved', 10);
@@ -924,6 +913,18 @@ function fillEmptyCells_(sheet, names, values, formulas, idCol, ids, tz) {
 
 /* ---------- site -> sheet ---------- */
 
+/**
+ * A value for a dropdown cell: the dropdown's own spelling; a value the dropdown doesn't have
+ * (a platform like "test") becomes "?" when the dropdown has that, else it isn't written (null).
+ * No dropdown: the value as it is.
+ */
+function dropdownValue_(o, v) {
+  if (!o || !Object.keys(o).length) return v;
+  const k = String(v).trim().toLowerCase();
+  if (o[k] !== undefined) return o[k];
+  return o['?'] !== undefined ? o['?'] : null;
+}
+
 /** The options of a dropdown column (from its first game row), lowercase -> as written. */
 function options_(sheet, col) {
   const out = {};
@@ -974,6 +975,46 @@ function newCell_(cur, ch, opts, col) {
   return pick(v);
 }
 
+/**
+ * A version's own details from the site (status, release date, age restriction, creators):
+ * [column, value] pairs, only the filled ones. Creators: each name in the list's own spelling.
+ */
+const VERSION_META = [['status', 'status'], ['release', 'release date'], ['age', 'age restriction'], ['author', 'creator(s) \\ publisher']];
+function versionMeta_(b) {
+  return VERSION_META.filter(function (m) { return b[m[0]] !== undefined && b[m[0]] !== null && b[m[0]] !== ''; })
+    .map(function (m) { return [m[1], String(b[m[0]])]; });
+}
+/** A creators list for a cell with a dropdown (chips): each name as the list spells it */
+function listValue_(o, v) {
+  return listOf_(v).map(function (x) { return o[x.toLowerCase()] || x; }).join(', ');
+}
+
+/**
+ * "last uploaded id's" on the "backend" tab (the number under that label): the formulas of "mare.by",
+ * Scrogne, Zana and Windows Logic only show a build's links up to it. Raised to n when it's lower
+ * (never lowered; never over a formula). Returns the new number, or 0 when nothing changed.
+ */
+function raiseLastUploaded_(n) {
+  const back = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('backend');
+  if (!back) return 0;
+  const rows = Math.min(back.getLastRow(), 30);
+  const cols = Math.min(back.getLastColumn(), 20);
+  if (rows < 2 || cols < 1) return 0;
+  const vals = back.getRange(1, 1, rows, cols).getValues();
+  for (let r = 0; r < rows - 1; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (!/^last uploaded id/i.test(String(vals[r][c]).trim())) continue;
+      const cell = back.getRange(r + 2, c + 1);
+      if (cell.getFormula()) return 0;
+      const cur = Number(cell.getValue()) || 0;
+      if (cur >= n) return 0;
+      cell.setValue(n);
+      return n;
+    }
+  }
+  return 0;
+}
+
 /** A value as it goes into a cell: dates as dates, text that looks like a formula as text. */
 function cellValue_(v, col) {
   if (DATE_COLUMNS.indexOf(col) !== -1) {
@@ -1012,7 +1053,9 @@ function setCells_(body) {
       if (cell.getFormula()) { out.error = 'a formula cell'; results.push(out); return; }
       const now = cellText_(cell.getValue(), tz);
       if (c.expect !== undefined && c.expect !== null && !same_(now, c.expect)) { out.error = 'changed meanwhile (now: ' + now + ')'; results.push(out); return; }
-      cell.setValue(cellValue_(c.value, String(c.column).toLowerCase()));
+      const o = options_(sheet, col + 1);
+      const v = o[String(c.value).trim().toLowerCase()] || c.value; // the dropdown's own spelling
+      cell.setValue(cellValue_(v, String(c.column).toLowerCase()));
       out.written = true;
       results.push(out);
     });
@@ -1050,11 +1093,23 @@ function applyChanges_(body) {
     const opts = function (c) { return optCache[c] || (optCache[c] = options_(sheet, c + 1)); };
     const results = [];
     const toDelete = []; // rows of builds taken off the site (1-based)
+    const newBuildRows = []; // new builds of a game: a row right below that game's rows (inserted at the end)
+    const kC_ = function (r) { const c = col('archive build id'); return c === -1 ? '' : cellText_(values[r][c], tz).trim(); };
 
     (body.changes || []).forEach(function (change) {
       const id = String(change.id);
       // only the rows that still have the name the site had (so moved ids can't do harm)
-      const rows = (rowsOf[id] || []).filter(function (r) { return same_(values[r][nameCol], change.title); });
+      const rows = (rowsOf[id] || []).filter(function (r) { return sameName_(values[r][nameCol], change.title); });
+      if (!rows.length && !rowsOf[id] && change.add) {
+        // not in the sheet yet (a draft of a submission, or a send that failed): added as a new game, unless
+        // a game with that name is in the sheet already (under another id)
+        const elsewhere = values.some(function (v, r) { return r >= FIRST_ROW - 1 && sameName_(v[nameCol], change.title); });
+        if (!elsewhere) {
+          body.adds = (body.adds || []).concat([change.add]);
+          results.push({ id: id, note: 'not in the sheet yet: added as a new game' });
+          return;
+        }
+      }
       if (!rows.length) {
         results.push({ id: id, error: (rowsOf[id] ? 'the rows with id ' + id + ' have another name than "' + change.title + '" (did the ids move?)' : 'no rows with id ' + id) + '; not written' });
         return;
@@ -1094,13 +1149,64 @@ function applyChanges_(body) {
         if (c === -1 || formulas[r][c] || v === undefined || v === null || v === '') return;
         if (cellText_(values[r][c], tz) === String(v)) return;
         const o = opts(c);
-        const val = o[String(v).toLowerCase()] || v;
+        const val = names[c] === 'creator(s) \\ publisher' ? listValue_(o, v) : dropdownValue_(o, v);
+        if (val === null) return;
         sheet.getRange(r + 1, c + 1).setValue(cellValue_(val, names[c]));
         values[r][c] = val;
         n++;
       };
+      const lC = col('source link');
+      const putMeta = function (r, b) { versionMeta_(b).forEach(function (m) { put(r, col(m[0]), m[1]); }); };
       builds.forEach(function (b) {
         const k = function (r) { return cellText_(values[r][kC], tz).trim(); };
+        if (!b.build && b.link) {
+          // a download without an archive build (a link elsewhere): the row with that link in "source link"
+          const kl = function (x) { return lC === -1 ? '' : cellText_(values[x][lC], tz).trim(); };
+          // the row with that link (with the same link in more rows: the one with the old version)
+          const byLink = function (link) {
+            const all = rows.filter(function (x) { return blank_(k(x)) && kl(x) === String(link); });
+            if (all.length > 1 && b.old_version !== undefined) {
+              const same = all.filter(function (x) { return vC !== -1 && same_(values[x][vC], b.old_version); });
+              if (same.length) return same[0];
+            }
+            return all[0];
+          };
+          let lr = b.edit || b.remove ? byLink(b.link) : undefined;
+          if (lr === undefined && b.old_link) lr = byLink(b.old_link);
+          // the game's first version: the game's row that has no version yet (made when the game was added)
+          if (lr === undefined && b.fill_empty) {
+            const noVersion = function (x) { return blank_(k(x)) && (vC === -1 || blank_(cellText_(values[x][vC], tz))); };
+            lr = rows.filter(function (x) { return noVersion(x) && kl(x) === String(b.link); })[0];
+            if (lr === undefined) lr = rows.filter(noVersion)[0];
+          }
+          // a changed download whose row isn't found (it was never in the sheet with its link): left alone
+          if (lr === undefined && b.edit) { results.push({ id: id, note: 'no row with the link ' + (b.old_link || b.link) + ' for the changed download; not written' }); return; }
+          if (b.remove) {
+            if (lr === undefined) return;
+            if (rows.length > 1) { toDelete.push(lr + 1); rows.splice(rows.indexOf(lr), 1); n++; }
+            else [vC, pC, lC].forEach(function (c) {
+              if (c === -1 || formulas[lr][c] || blank_(cellText_(values[lr][c], tz))) return;
+              sheet.getRange(lr + 1, c + 1).setValue(''); values[lr][c] = ''; n++;
+            });
+            return;
+          }
+          if (lr === undefined) {
+            let from = rows[0];
+            let most = -1;
+            rows.forEach(function (x) {
+              const filled = values[x].filter(function (v) { return !blank_(cellText_(v, tz)); }).length;
+              if (filled > most) { most = filled; from = x; }
+            });
+            newBuildRows.push({ after: Math.max.apply(null, rows) + 1, from: from, b: b, seq: newBuildRows.length });
+            n++;
+            return;
+          }
+          put(lr, vC, b.version);
+          put(lr, pC, b.platform);
+          put(lr, lC, b.link);
+          putMeta(lr, b);
+          return;
+        }
         let r = rows.filter(function (x) { return k(x) === String(b.build); })[0];
         if (b.only) {
           // a build removed in the admin (or put back): only its row's type
@@ -1126,38 +1232,26 @@ function applyChanges_(body) {
           return;
         }
         if (r === undefined && b.old_build) r = rows.filter(function (x) { return k(x) === String(b.old_build); })[0];
-        if (r === undefined) r = rows.filter(function (x) { return blank_(k(x)) && vC !== -1 && same_(values[x][vC], b.version); })[0];
+        if (r === undefined && b.fill_empty) r = rows.filter(function (x) { return blank_(k(x)) && (vC === -1 || blank_(cellText_(values[x][vC], tz))); })[0];
         if (r === undefined) {
-          // a new row at the bottom (same name, so the same id)
-          // copy from the game's fullest row
+          // a new row right below the game's last row (same name, so the same id; the ids below don't
+          // move). Inserted at the end, from the bottom up, so the other row numbers stay right.
           let from = rows[0];
           let most = -1;
           rows.forEach(function (x) {
             const filled = values[x].filter(function (v) { return !blank_(cellText_(v, tz)); }).length;
             if (filled > most) { most = filled; from = x; }
           });
-          const row = ++lastNamed;
-          if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
-          while (values.length < row) values.push(names.map(function () { return ''; }));
-          while (formulas.length < row) formulas.push(names.map(function () { return ''; }));
-          r = row - 1;
-          formulas[r] = sheet.getRange(row, 1, 1, names.length).getFormulas()[0];
-          names.forEach(function (name, c) {
-            if (formulas[r][c] || name === 'id') return;
-            const copy = name === "name's" || FILL_COLUMNS.indexOf(name) !== -1 ||
-              ['status', 'engine', 'source link', 'distributing platform', 'distributing', 'type'].indexOf(name) !== -1;
-            const v = copy ? values[from][c] : '';
-            if (v !== '' && v !== null) { sheet.getRange(row, c + 1).setValue(v); values[r][c] = v; }
-          });
-          put(r, col('added to the sheet'), Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
-          rows.push(r);
-          (rowsOf[id] = rowsOf[id] || []).push(r);
+          newBuildRows.push({ after: Math.max.apply(null, rows) + 1, from: from, b: b, seq: newBuildRows.length });
+          n++;
+          return;
         }
         put(r, kC, Number(b.build));
         put(r, vC, b.version);
         put(r, pC, b.platform);
         if (b.telegram && tC !== -1 && blank_(cellText_(values[r][tC], tz))) put(r, tC, b.telegram);
         if (b.md5) put(r, col('md5'), b.md5); // "Build Hash" (MD5) of a build uploaded in the admin
+        putMeta(r, b);
       });
       return n;
     }
@@ -1169,46 +1263,63 @@ function applyChanges_(body) {
     const typeOpts = typeCol !== -1 ? opts(typeCol) : {};
     const canMark = typeCol !== -1 && (Object.keys(typeOpts).length === 0 || typeOpts[DELETED_TYPE.toLowerCase()] !== undefined);
     const deletedValue = typeOpts[DELETED_TYPE.toLowerCase()] || DELETED_TYPE;
-    (body.deletes || []).forEach(function (del) {
+    // a marker in "additional information" that everyone sees (also when the type dropdown can't
+    // hold "Deleted from site"): "[Deleted from site 2026-12-19] " or "[Merged into #12 on the site, …] "
+    const infoCol = col('additional information');
+    const MARK = /^\[(Deleted from site|Merged into #\d+)[^\]]*\]\s*/;
+    const setMark = function (r, mark) {
+      if (infoCol === -1 || formulas[r][infoCol]) return false;
+      const cur = cellText_(values[r][infoCol], tz);
+      const rest = cur.replace(MARK, '');
+      const v = mark ? mark + rest : rest;
+      if (v === cur) return false;
+      sheet.getRange(r + 1, infoCol + 1).setValue(v);
+      values[r][infoCol] = v;
+      if (mark) markColors_(sheet, infoCol);
+      return true;
+    };
+    // the same game twice (a delete and a merge): one, with the merge
+    const dels = {};
+    (body.deletes || []).forEach(function (d) {
+      const k = String(d.id);
+      dels[k] = dels[k] ? Object.assign({}, dels[k], d, { merged_into: d.merged_into || dels[k].merged_into }) : d;
+    });
+    Object.keys(dels).map(function (k) { return dels[k]; }).forEach(function (del) {
       const id = String(del.id);
-      const rows = (rowsOf[id] || []).filter(function (r) { return same_(values[r][nameCol], del.title); });
+      const rows = (rowsOf[id] || []).filter(function (r) { return sameName_(values[r][nameCol], del.title); });
       if (!rows.length) { results.push({ id: id, error: 'no rows with id ' + id + ' and the name "' + del.title + '"; not marked' }); return; }
       const when = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
       let marked = 0;
+      const mark = del.merged_into ? '[Merged into #' + del.merged_into + ' on the site, ' + when + '] ' : '[Deleted from site ' + when + '] ';
       rows.forEach(function (r) {
+        if (setMark(r, mark)) marked++;
         const was = typeCol !== -1 ? cellText_(values[r][typeCol], tz) : '';
         if (same_(was, DELETED_TYPE)) return; // marked already
         if (canMark && !formulas[r][typeCol]) {
           try { sheet.getRange(r + 1, typeCol + 1).setValue(deletedValue); SpreadsheetApp.flush(); values[r][typeCol] = deletedValue; marked++; }
           catch (err) { /* not allowed after all: the note below still says it */ }
         }
-        // the note keeps the old type, to put it back when the game comes back
-        const nameCell = sheet.getRange(r + 1, nameCol + 1);
-        const old = String(nameCell.getNote() || '');
-        if (old === '' || old.indexOf(NOTE_PREFIX) === 0) {
-          nameCell.setNote(NOTE_PREFIX + 'deleted on the site on ' + when + ' (type was "' + was + '"). The row stays, so the ids below don\'t move.');
-        }
+        // the old type is kept (no note in the sheet), to put it back when the game comes back
+        rememberType_(del.title, kC_(r), was);
       });
-      results.push({ id: id, deleted: true, rows: rows.length, typed: marked,
-        note: canMark ? undefined : 'the type dropdown has no "' + DELETED_TYPE + '": only a note on the name' });
+      results.push({ id: id, deleted: true, rows: rows.length, marked: marked, merged_into: del.merged_into,
+        note: canMark ? undefined : 'the type dropdown has no "' + DELETED_TYPE + '": marked in "additional information" only' });
     });
     (body.adds || []).forEach(function (add) {
       const id = String(add.id);
       const title = String((add.values || {})["name's"] || '');
-      const existing = (rowsOf[id] || []).filter(function (r) { return same_(values[r][nameCol], title); });
+      const existing = (rowsOf[id] || []).filter(function (r) { return sameName_(values[r][nameCol], title); });
       if (existing.length) {
         // already there: a game that was deleted on the site and is back (a roll back): unmark its rows
         let back = 0;
         existing.forEach(function (r) {
-          const nameCell = sheet.getRange(r + 1, nameCol + 1);
-          const note = String(nameCell.getNote() || '');
+          if (setMark(r, '')) back++; // the "[Deleted from site …]" marker goes
           if (typeCol !== -1 && !formulas[r][typeCol] && same_(values[r][typeCol], DELETED_TYPE)) {
-            const m = /type was "([^"]*)"/.exec(note);
-            const type = m && m[1] !== '' ? m[1] : 'Game';
+            const type = rememberedType_(title, kC_(r)) || 'Game';
             try { sheet.getRange(r + 1, typeCol + 1).setValue(type); SpreadsheetApp.flush(); values[r][typeCol] = type; back++; } catch (err) { /* left as it is */ }
           }
-          if (note.indexOf(NOTE_PREFIX + 'deleted on the site') === 0) nameCell.setNote('');
         });
+        forgetTypes_(title);
         results.push({ id: id, written: back, back: back > 0 });
         return;
       }
@@ -1227,6 +1338,44 @@ function applyChanges_(body) {
         cell.setValue(cellValue_(v, name));
       });
       addedRows.push({ id: id, row: row });
+      // its versions: the first in this row, every other one a row of its own below it (same name, same id)
+      (add.builds || []).forEach(function (b, i) {
+        try {
+          let at = row;
+          if (i > 0) {
+            // a copy of the game's row (its values passed the dropdowns there; the id formula comes along),
+            // then the version's own cells
+            at = ++lastNamed;
+            if (at > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
+            SpreadsheetApp.flush();
+            sheet.getRange(row, 1, 1, names.length).copyTo(sheet.getRange(at, 1, 1, names.length));
+            sheet.getRange(at, 1, 1, names.length).clearNote();
+            ['archive build id', 'version', 'platform', 'telegram', 'md5'].forEach(function (name) {
+              const c = col(name);
+              if (c !== -1 && !sheet.getRange(at, c + 1).getFormula()) sheet.getRange(at, c + 1).setValue('');
+            });
+          }
+          const set = function (name, v) {
+            const c = col(name);
+            if (c === -1 || v === undefined || v === null || v === '') return;
+            const cell = sheet.getRange(at, c + 1);
+            if (cell.getFormula()) return;
+            const o = opts(c);
+            const val = name === 'creator(s) \\ publisher' ? listValue_(o, v) : dropdownValue_(o, v);
+            if (val !== null) cell.setValue(cellValue_(val, name));
+          };
+          if (b.build) set('archive build id', Number(b.build));
+          set('version', b.version);
+          set('platform', b.platform);
+          if (b.link) set('source link', b.link);
+          if (b.telegram) set('telegram', b.telegram);
+          if (b.md5) set('md5', b.md5);
+          versionMeta_(b).forEach(function (m) { set(m[0], m[1]); });
+        } catch (err) {
+          // one version that can't be written doesn't stop the rest
+          results.push({ id: id, error: 'version ' + (b.version || b.build || b.link || '?') + ' not written: ' + err });
+        }
+      });
     });
     if (addedRows.length) {
       SpreadsheetApp.flush();
@@ -1237,12 +1386,51 @@ function applyChanges_(body) {
       });
     }
     // rows of builds taken off the site: from the bottom up, so the row numbers stay right
-    if (toDelete.length) {
+    // rows of builds taken off the site, and new build rows below their game: from the bottom up,
+    // so the row numbers of the ones above stay right
+    if (toDelete.length || newBuildRows.length) {
       SpreadsheetApp.flush();
-      toDelete.filter(function (r, i) { return toDelete.indexOf(r) === i; })
-        .sort(function (a, b) { return b - a; })
-        .forEach(function (r) { sheet.deleteRow(r); });
-      results.push({ deletedRows: toDelete.length });
+      const ops = toDelete.filter(function (r, i) { return toDelete.indexOf(r) === i; }).map(function (r) { return { at: r, del: true }; })
+        .concat(newBuildRows.map(function (p) { return { at: p.after + 0.5, ins: p }; }));
+      ops.sort(function (a, b) { return b.at - a.at || (b.ins ? b.ins.seq : 0) - (a.ins ? a.ins.seq : 0); });
+      ops.forEach(function (op) {
+        if (op.del) { sheet.deleteRow(op.at); return; }
+        insertBuildRow_(op.ins);
+      });
+      if (toDelete.length) results.push({ deletedRows: toDelete.length });
+      if (newBuildRows.length) results.push({ newBuildRows: newBuildRows.length });
+    }
+
+    /** A new row for build p.b right below row p.after: a copy of the game's fullest row (formulas too), with the build's own cells */
+    function insertBuildRow_(p) {
+      const row = p.after + 1;
+      sheet.insertRowAfter(p.after);
+      const full = sheet.getRange(row, 1, 1, names.length);
+      sheet.getRange(p.from + 1, 1, 1, names.length).copyTo(full); // the id formula, links, dropdowns
+      full.clearNote();
+      const f = formulas[p.from];
+      const set = function (name, v) {
+        const c = col(name);
+        if (c === -1 || f[c] || v === undefined || v === null) return;
+        const o = opts(c);
+        const val = v === '' ? '' : name === 'creator(s) \\ publisher' ? listValue_(o, v) : dropdownValue_(o, v);
+        if (val !== null) sheet.getRange(row, c + 1).setValue(val === '' ? '' : cellValue_(val, name));
+      };
+      names.forEach(function (name, c) {
+        if (f[c] || name === 'id' || !name) return;
+        const keep = name === "name's" || FILL_COLUMNS.indexOf(name) !== -1 ||
+          ['status', 'engine', 'source link', 'distributing platform', 'distributing', 'type'].indexOf(name) !== -1;
+        if (!keep && !blank_(cellText_(values[p.from][c], tz))) sheet.getRange(row, c + 1).setValue('');
+      });
+      if (p.b.build) set('archive build id', Number(p.b.build));
+      else set('archive build id', ''); // a link elsewhere: no build, the link in "source link"
+      if (p.b.link) set('source link', p.b.link);
+      set('version', p.b.version || '');
+      set('platform', p.b.platform || '');
+      if (p.b.telegram) set('telegram', p.b.telegram);
+      if (p.b.md5) set('md5', p.b.md5);
+      versionMeta_(p.b).forEach(function (m) { set(m[0], m[1]); }); // else the game row's values (copied)
+      set('added to the sheet', Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
     }
     // every game that was synced: empty cells get the value of its newest build
     const synced = (body.changes || []).map(function (c) { return String(c.id); }).concat((body.adds || []).map(function (a) { return String(a.id); }));
@@ -1251,10 +1439,135 @@ function applyChanges_(body) {
       const fresh = sheet.getRange(1, 1, sheet.getLastRow(), names.length);
       fillEmptyCells_(sheet, names, fresh.getValues(), fresh.getFormulas(), idCol, synced, tz);
     }
+    // builds the site put in the archive (they have an MD5): "last uploaded id's" on "backend" goes up to the
+    // highest, so the formulas of "mare.by" and the download mirrors show their links
+    let highest = 0;
+    const scan = function (list) { (list || []).forEach(function (b) { if (b && b.md5 && /^\d+$/.test(String(b.build))) highest = Math.max(highest, Number(b.build)); }); };
+    (body.changes || []).forEach(function (c) { scan(((c.set || {})._builds || {}).builds); if (c.add) scan(c.add.builds); });
+    (body.adds || []).forEach(function (a) { scan(a.builds); });
+    if (highest) {
+      const up = raiseLastUploaded_(highest);
+      if (up) results.push({ lastUploaded: up });
+    }
     return { ok: true, results: results, nextId: nextId_() };
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ---------- deleted and merged games: the whole row red / yellow ---------- */
+
+/**
+ * Two conditional format rules on "source": a row whose "additional information" starts with
+ * "[Deleted from site" is red, "[Merged into #" yellow. As rules (not painted cells), so the row's
+ * own colours come back by themselves when the marker goes (a game put back). Made once.
+ */
+function markColors_(sheet, infoCol, loud) {
+  try {
+    let n = infoCol + 1, letter = '';
+    while (n > 0) { const m = (n - 1) % 26; letter = String.fromCharCode(65 + m) + letter; n = Math.floor((n - 1) / 26); }
+    const cell = '$' + letter + FIRST_ROW;
+    // "starts with" as two text comparisons, multiplied: no commas or semicolons in the formula, so it
+    // works in every language setting of the sheet (a Dutch sheet wants ; where an English one wants ,)
+    const deleted = '=(' + cell + '>="[Deleted from site")*(' + cell + '<"[Deleted from sitf")';
+    const merged = '=(' + cell + '>="[Merged into #")*(' + cell + '<"[Merged into $")';
+    const ours = function (f) { return /\[Deleted from sit|\[Merged into/.test(f); };
+    const formulaOf = function (r) { const c = r.getBooleanCondition(); return c ? String((c.getCriteriaValues() || [])[0] || '') : ''; };
+    const rules = sheet.getConditionalFormatRules();
+    const others = rules.filter(function (r) { return !ours(formulaOf(r)); });
+    if (rules.length - others.length === 2 && rules.some(function (r) { return formulaOf(r) === deleted; }) && rules.some(function (r) { return formulaOf(r) === merged; })) return;
+    const range = sheet.getRange(FIRST_ROW, 1, Math.max(sheet.getMaxRows() - FIRST_ROW + 1, 1), sheet.getMaxColumns());
+    const mine = [
+      SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(deleted).setBackground('#f4c7c3').setRanges([range]).build(),
+      SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(merged).setBackground('#fce8b2').setRanges([range]).build(),
+    ];
+    sheet.setConditionalFormatRules(mine.concat(others)); // first: they win over the other rules (older ones of ours are replaced)
+  } catch (err) {
+    console.warn('markColors_: ' + err);
+    if (loud) throw err;
+  }
+}
+
+/** Pick this at the top and click Run (once) to colour the deleted (red) and merged (yellow) rows that are marked already. */
+function colourMarkedRows() {
+  const sheet = sourceSheet_();
+  if (!sheet) return;
+  const infoCol = columnNames_(sheet).indexOf('additional information');
+  if (infoCol === -1) { SpreadsheetApp.getActiveSpreadsheet().toast('No column "additional information" in "' + SOURCE_TAB + '".', 'Pony Games', 8); return; }
+  markColors_(sheet, infoCol, true); // an error shows here
+  // rows marked the old way (type "Deleted from site", no marker yet): the marker too
+  const names = columnNames_(sheet);
+  const typeCol = names.indexOf('type');
+  const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  let n = 0;
+  if (typeCol !== -1 && sheet.getLastRow() >= FIRST_ROW) {
+    const range = sheet.getRange(FIRST_ROW, 1, sheet.getLastRow() - FIRST_ROW + 1, names.length);
+    const vals = range.getValues();
+    const forms = range.getFormulas();
+    vals.forEach(function (row, i) {
+      if (!same_(row[typeCol], DELETED_TYPE) || forms[i][infoCol]) return;
+      const cur = cellText_(row[infoCol], tz);
+      if (/^\[(Deleted from site|Merged into #)/.test(cur)) return;
+      sheet.getRange(FIRST_ROW + i, infoCol + 1).setValue('[Deleted from site] ' + cur);
+      n++;
+    });
+  }
+  SpreadsheetApp.getActiveSpreadsheet().toast('Deleted rows are red, merged rows yellow.' + (n ? ' Marked ' + n + ' rows that had the type "' + DELETED_TYPE + '".' : ''), 'Pony Games', 10);
+}
+
+/* ---------- deleted games: their old type (was a note on the name, now in the script's properties) ---------- */
+
+function typesKey_(title) { return 'deltype:' + String(title || '').trim().toLowerCase(); }
+function rememberType_(title, build, type) {
+  const props = PropertiesService.getDocumentProperties();
+  let t = {};
+  try { t = JSON.parse(props.getProperty(typesKey_(title)) || '{}'); } catch (err) { t = {}; }
+  t[build || '_'] = type;
+  props.setProperty(typesKey_(title), JSON.stringify(t));
+}
+function rememberedType_(title, build) {
+  let t = {};
+  try { t = JSON.parse(PropertiesService.getDocumentProperties().getProperty(typesKey_(title)) || '{}'); } catch (err) { return ''; }
+  return t[build || '_'] || t._ || Object.keys(t).map(function (k) { return t[k]; })[0] || '';
+}
+function forgetTypes_(title) { PropertiesService.getDocumentProperties().deleteProperty(typesKey_(title)); }
+
+/**
+ * Pick this at the top and click Run (once): removes every note this script made in the sheet
+ * (they start with "Pony Games:", and the "Filled by pony.games" note of the copy tab). Notes
+ * written by people stay. The old type of games deleted on the site is kept (in the script's
+ * properties), so putting such a game back still works.
+ */
+function removeScriptNotes() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let removed = 0;
+  ss.getSheets().forEach(function (sheet) {
+    const lastRow = sheet.getLastRow(), lastCol = sheet.getLastColumn();
+    if (lastRow < 1 || lastCol < 1) return;
+    const range = sheet.getRange(1, 1, lastRow, lastCol);
+    const notes = range.getNotes();
+    let changed = false;
+    let nameCol = -1, typeCol = -1, buildCol = -1;
+    if (sheet.getName() === SOURCE_TAB) {
+      const names = columnNames_(sheet);
+      nameCol = names.indexOf("name's"); typeCol = names.indexOf('type'); buildCol = names.indexOf('archive build id');
+    }
+    const values = nameCol !== -1 ? range.getValues() : null;
+    for (let r = 0; r < notes.length; r++) {
+      for (let c = 0; c < notes[r].length; c++) {
+        const n = String(notes[r][c] || '');
+        if (n.indexOf(NOTE_PREFIX) !== 0 && n.indexOf('Filled by pony.games') !== 0) continue;
+        // a deleted game's old type: keep it before the note goes
+        const m = /type was "([^"]*)"/.exec(n);
+        if (m && values && c === nameCol) rememberType_(values[r][nameCol], buildCol !== -1 ? String(values[r][buildCol]).trim() : '', m[1]);
+        notes[r][c] = '';
+        changed = true;
+        removed++;
+      }
+    }
+    if (changed) range.setNotes(notes);
+  });
+  ss.toast('Removed ' + removed + ' note(s) made by the Pony Games script. Other notes stay.', 'Pony Games', 10);
 }
 
 // opening the web app URL in a browser shows that it's running

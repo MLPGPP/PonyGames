@@ -711,6 +711,38 @@ function rate_ok(string $action, int $max, int $seconds): bool
     return true;
 }
 
+/**
+ * Like rate_ok(), counted for a key of your own (e.g. 'u12' for an account) instead of the address.
+ * Uses the same table: the key goes where the address hash would be.
+ */
+function rate_ok_for(string $key, string $action, int $max, int $seconds): bool
+{
+    $pdo = db();
+    $key = 'key:' . $key;
+    $st = $pdo->prepare('SELECT COUNT(*) FROM rate_events WHERE ip_hash = ? AND action = ? AND created_at >= ?');
+    $st->execute([$key, $action, time() - $seconds]);
+    if ((int)$st->fetchColumn() >= $max) return false;
+    $pdo->prepare('INSERT INTO rate_events (ip_hash, action, created_at) VALUES (?, ?, ?)')->execute([$key, $action, time()]);
+    return true;
+}
+
+/** The status of one version (download), as the sheet's "status" column has them: value => name */
+const VERSION_STATUSES = ['released' => 'Released', 'beta' => 'Beta', 'demo' => 'Demo', 'concept' => 'Concept',
+    'storepage' => 'Store page', 'discontinued' => 'Discontinued', 'cancelled' => 'Cancelled'];
+/** Age restriction of a version: the usual values (others typed in the sheet are kept) */
+const VERSION_AGES = ['SFW', 'NSFW'];
+
+/** A version's own details as words for the site: "Demo · 2019-05-01 · NSFW · by A, B" parts */
+function version_details(array $d): array
+{
+    $out = [];
+    if (($s = (string)($d['status'] ?? '')) !== '') $out['status'] = VERSION_STATUSES[$s] ?? $s;
+    if (($r = (string)($d['released'] ?? '')) !== '') $out['released'] = $r;
+    if (($a = (string)($d['age'] ?? '')) !== '') $out['age'] = $a;
+    if ($au = array_values(array_filter(array_map('strval', (array)($d['author'] ?? []))))) $out['author'] = $au;
+    return $out;
+}
+
 /** Likes + review summary for a game, used by the page (for JSON-LD) and the API. */
 function community_summary(string $gameId): array
 {

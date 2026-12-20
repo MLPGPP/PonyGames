@@ -26,10 +26,32 @@
       row.querySelector("select").value = link.type || "download";
       row.querySelector("[name='link_url[]']").value = link.url || "";
       row.querySelector("[name='link_label[]']").value = link.label || "";
+      const ver = row.querySelector("[name='link_version[]']");
+      if (ver) ver.value = link.version || "";
+      ["status", "released", "age", "author"].forEach((k) => {
+        const el = row.querySelector(`[name='link_${k}[]']`);
+        if (!el || !link[k]) return;
+        if (el.tagName === "SELECT" && !Array.from(el.options).some((o) => o.value === link[k])) el.add(new Option(link[k], link[k]));
+        el.value = link[k];
+      });
     }
+    syncLinkMore(row);
     rowsEl.appendChild(row);
     return row;
   }
+  // "About this version": only for what can be played or downloaded, with a short summary when closed
+  function syncLinkMore(row) {
+    const more = row.querySelector("[data-link-more]");
+    if (!more) return;
+    const type = row.querySelector("[name='link_type[]']").value;
+    more.hidden = !["download", "play", "source"].includes(type);
+    const val = (k) => (row.querySelector(`[name='link_${k}[]']`) || {}).value || "";
+    const st = row.querySelector("[name='link_status[]']");
+    const parts = [st && st.value ? st.selectedOptions[0].textContent : "", val("released"), val("age"), val("author") ? `by ${val("author")}` : ""].filter(Boolean);
+    more.querySelector("[data-link-more-sum]").textContent = parts.length ? ` · ${parts.join(" · ")}` : "";
+  }
+  rowsEl.addEventListener("change", (e) => { const row = e.target.closest(".link-row"); if (row) syncLinkMore(row); });
+  rowsEl.addEventListener("input", (e) => { const row = e.target.closest(".link-row"); if (row) syncLinkMore(row); });
   document.getElementById("add-link").addEventListener("click", () => {
     addLink().querySelector("[name='link_url[]']").focus();
   });
@@ -98,18 +120,31 @@
   function tagsOf(g, type) {
     return (g.tags || []).filter((t) => t && typeof t === "object" && String(t.type || "").toLowerCase() === type).map((t) => t.label);
   }
+  // the kind of link, the same as its button on the site and in the admin (submission_link_type() in inc/submissions.php)
+  function linkTypeOf(d) {
+    const button = String(d.buttonText || "").trim().toLowerCase();
+    if (button === "play") return "play";
+    if (button === "author site") return "page";
+    if (/source\s*code/i.test(`${d.label || ""} ${d.buttonText || ""}`)) return "source";
+    if (button === "download") return "download";
+    const kind = classifyDownloadEntry(d);
+    return kind === "web" ? "play" : kind === "source" ? "page" : "download";
+  }
   // same mapping as game_form_values() in inc/submissions.php
   function linksOf(g) {
     const out = [];
     if (g.url) out.push({ type: "page", label: "", url: g.url });
     (g.downloads || []).forEach((d) => {
       if (!d.url || d.url === g.url) return;
-      const kind = classifyDownloadEntry(d);
-      const isCode = /source\s*code/i.test(`${d.label || ""} ${d.buttonText || ""}`);
       out.push({
-        type: isCode ? "source" : kind === "web" ? "play" : kind === "source" ? "page" : "download",
-        label: `${d.label || ""}${d.version ? " " + d.version : ""}`.trim(),
+        type: linkTypeOf(d),
+        label: (d.label || "").trim(),
+        version: (d.version || "").trim(),
         url: d.url,
+        status: d.status || "",
+        released: d.released || "",
+        age: d.age || "",
+        author: (Array.isArray(d.author) ? d.author : d.author ? [d.author] : []).join(", "),
       });
     });
     (g.socials || []).forEach((s) => s.url && out.push({ type: "social", label: s.label || "", url: s.url }));
@@ -254,6 +289,10 @@
       return;
     }
 
+    if (window.pgBuildsBusy && window.pgBuildsBusy()) {
+      showMsg("Your game files are still uploading: send the form when they're done.", "error");
+      return;
+    }
     const data = new FormData(form);
     let uploading = false;
     if (editor && (mode === "new" || editor.isChanged())) {

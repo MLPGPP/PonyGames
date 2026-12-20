@@ -791,3 +791,27 @@ table.log tr.log--problem td { background: rgba(214, 60, 40, .07); }
 .sheet-switch p { margin: .2rem 0; }
 .sheet-switch--off { background: rgba(224, 161, 0, .14); }
 .sheet-switch details { margin-top: .3rem; }
+
+/* bulk delete in the games list; ids panel */
+.bulk-delete { display: inline-block; margin-left: .5rem; }
+.bulk-delete[open] { display: block; margin: .5rem 0 0; padding: .5rem .7rem; border-radius: 8px; background: rgba(214, 60, 40, .07); }
+.bulk-delete summary { cursor: pointer; display: inline; }
+.bulk-delete label { display: block; margin: .25rem 0; }
+td.nowrap, .nowrap { white-space: nowrap; }
+
+/* Google Sheet tool → Fix problems */
+.fix-table td { vertical-align: top; }
+.fix-table .inline-act { display: inline-block; margin: .15rem .2rem .15rem 0; }
+.fix-sug { margin: .15rem 0 .35rem; }
+.sync-top { margin: .3rem 0 .8rem; }
+
+/* a download row's own details (status, release date, age, creators): one line, like the row above */
+.dlrow__meta { grid-column: 1 / -1; display: grid; grid-template-columns: 1.1fr 1.1fr .7fr 3fr; gap: .4rem; align-items: center; }
+.dlrow__meta > * { width: 100%; min-width: 0; margin: 0; }
+@media (max-width: 900px) { .dlrow__meta { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .dlrow__meta > input.url { grid-column: 1 / -1; } }
+
+/* the waiting game files of a submission, in its draft's editor */
+.draft-files { margin: .5rem 0 1rem; padding: .6rem .8rem; border: 1px dashed #b9a8e0; border-radius: 8px; }
+.draft-files h4 { margin: 0 0 .3rem; }
+
+[hidden] { display: none !important; }

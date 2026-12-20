@@ -1,7 +1,7 @@
 <?php
 /**
  * Comparing the site with the "source" tab of the Google Sheet, both ways
- * (Admin → Games → "Compare with the sheet", admin/sheet.php). First it shows
+ * (Admin → Games → "Google Sheet tool", admin/sheet.php). First it shows
  * what a sync would change; only the games you tick are then changed.
  *
  *   sheet -> site: games only in the sheet are added (hidden, to check), and
@@ -224,8 +224,7 @@ function sheet_lines_sheet(array $change, array $rows): array
 /** Is it the same game? (the site's name is one of the names in its rows) */
 function sheet_same_game(array $g, array $rows): bool
 {
-    $t = mb_strtolower(trim((string)$g['title']));
-    foreach ($rows as $r) if (mb_strtolower(src_val($r, 'title')) === $t) return true;
+    foreach ($rows as $r) if (src_same_name($g, src_val($r, 'title'))) return true;
     return false;
 }
 
@@ -375,6 +374,14 @@ function sheet_compare_to_sheet(array $games, array $export): array
  * Games only in the sheet (Admin → "Games only in the sheet"): what would be added to the site,
  * hidden to check: [{id, title, kind: add|problem, lines: [[field, '', value]], game, note, rows}]
  */
+/** The lowest row of a game in "source" (rows are added at the bottom: the highest number is the newest) */
+function sheet_last_row(array $rows): int
+{
+    $max = 0;
+    foreach ($rows as $r) $max = max($max, (int)($r['_row'] ?? 0));
+    return $max;
+}
+
 function sheet_compare_missing(array $games, array $export): array
 {
     $have = [];
@@ -399,9 +406,9 @@ function sheet_compare_missing(array $games, array $export): array
             $v = $k === 'downloads' ? implode(', ', array_map(fn($d) => trim(($d['label'] ?? '') . ' ' . ($d['version'] ?? '')), (array)$g[$k])) : sheet_text($g[$k]);
             $lines[] = [SHEET_FIELD_NAMES[$k] ?? $k, '', $v, '', ''];
         }
-        $out[] = ['id' => $id, 'title' => $name, 'kind' => 'add', 'lines' => $lines, 'game' => $g, 'note' => 'Added hidden, to check', 'rows' => sheet_row_list($rows)];
+        $out[] = ['id' => $id, 'title' => $name, 'kind' => 'add', 'lines' => $lines, 'game' => $g, 'note' => 'Added hidden, to check', 'rows' => sheet_row_list($rows), 'last' => sheet_last_row($rows)];
     }
-    usort($out, fn($a, $b) => (int)$a['id'] <=> (int)$b['id']);
+    usort($out, fn($a, $b) => ($b['last'] ?? 0) <=> ($a['last'] ?? 0) ?: (int)$b['id'] <=> (int)$a['id']); // added last first
     return $out;
 }
 
@@ -454,13 +461,11 @@ function sheet_compare_missing_sheet(array $games, array $export): array
             $lines = [];
             foreach ($values as $col => $v) if (!src_blank((string)$v)) $lines[] = [SHEET_FIELD_NAMES[$col] ?? $col, '', mb_strlen((string)$v) > 160 ? mb_substr((string)$v, 0, 160) . '…' : (string)$v, '', ''];
             // its archive builds: a row each, after the game's row (the same changes as a new build on the site)
-            $bare = $g;
-            unset($bare['downloads'], $bare['removedBuilds']);
-            $c = source_changes([$bare], [$g]);
-            $builds = null;
-            foreach ($c['changes'] as $ch) if (isset($ch['set']['_builds'])) $builds = ['id' => (string)$id, 'title' => (string)$g['title'], 'set' => ['_builds' => $ch['set']['_builds']]];
-            foreach ((array)($builds['set']['_builds']['builds'] ?? []) as $b) {
-                $lines[] = ['Build ' . ($b['build'] ?? '?'), '', trim(($b['version'] ?? '') . ' ' . ($b['platform'] ?? '')) . ': a row of its own', '', ''];
+            // its versions (archive builds and links): the oldest in the game's new row, the others in rows below it
+            $entries = src_version_entries($g);
+            $builds = $entries ? ['id' => (string)$id, 'title' => src_sheet_name($g), 'set' => ['_builds' => ['mode' => 'builds', 'builds' => $entries]]] : null;
+            foreach ($entries as $i => $b) {
+                $lines[] = [$b['build'] !== '' ? 'Build ' . $b['build'] : 'Download', '', trim(($b['version'] ?? '') . ' ' . ($b['platform'] ?? '')) . ($b['build'] === '' ? ' · ' . $b['link'] : '') . ($i === 0 ? ': in the game\'s row' : ': a row of its own'), '', ''];
             }
             $out[] = ['id' => (string)$id, 'title' => (string)$g['title'], 'kind' => 'add', 'lines' => $lines, 'add' => ['id' => (string)$id, 'values' => $values], 'builds' => $builds,
                 'note' => 'A new row below the last game in “source”, the sheet gives it id ' . $id, 'rows' => ''];
@@ -486,7 +491,7 @@ function sheet_compare_missing_sheet(array $games, array $export): array
         $lines = [];
         foreach ($new as $b) $lines[] = ['Build ' . $b['build'], '', trim($b['version'] . ' ' . $b['platform']) . ': a row of its own', '', ''];
         $out[] = ['id' => (string)$g['id'], 'title' => (string)$g['title'], 'kind' => 'builds', 'lines' => $lines, 'add' => null,
-            'builds' => ['id' => (string)$g['id'], 'title' => (string)$g['title'], 'set' => ['_builds' => ['mode' => 'builds', 'builds' => $new]]],
+            'builds' => ['id' => (string)$g['id'], 'title' => src_sheet_name($g), 'set' => ['_builds' => ['mode' => 'builds', 'builds' => $new]]],
             'note' => count($new) . ' version' . (count($new) === 1 ? '' : 's') . ' missing in the sheet', 'rows' => sheet_row_list($rows)];
     }
     return $out;
@@ -522,9 +527,9 @@ function sheet_compare_missing_versions(array $games, array $export): array
         foreach ($new as $d) $lines[] = [trim($d['label'] . ' ' . $d['version']) ?: 'Download', '', ($d['buttonText'] === 'Play' ? 'Play: ' : '') . $d['url'], '', ''];
         $n = count(array_filter($new, fn($d) => $d['buttonText'] !== 'Play'));
         $out[] = ['id' => (string)$site['id'], 'title' => (string)$site['title'], 'kind' => 'versions', 'lines' => $lines, 'game' => $g,
-            'note' => max(1, $n) . ' version' . ($n === 1 ? '' : 's') . ' missing on the site', 'rows' => sheet_row_list($rows)];
+            'note' => max(1, $n) . ' version' . ($n === 1 ? '' : 's') . ' missing on the site', 'rows' => sheet_row_list($rows), 'last' => sheet_last_row($rows), 'new' => $new];
     }
-    usort($out, fn($a, $b) => (int)$a['id'] <=> (int)$b['id']);
+    usort($out, fn($a, $b) => ($b['last'] ?? 0) <=> ($a['last'] ?? 0)); // the game with the version added last first
     return $out;
 }
 
@@ -677,9 +682,10 @@ function sheet_compare_rows(array $games, array $export, array $keys, bool $empt
                 $diffs[] = [(int)($r['_row'] ?? 0), $k, $cell, $site, $what];
             }
         }
-        if ($diffs) $out[] = ['id' => $id, 'title' => (string)$g['title'], 'rows' => sheet_row_list($rows), 'diffs' => $diffs];
+        usort($diffs, fn($a, $b) => $b[0] <=> $a[0]); // the newest row (lowest in the sheet) first
+        if ($diffs) $out[] = ['id' => $id, 'title' => (string)$g['title'], 'rows' => sheet_row_list($rows), 'diffs' => $diffs, 'last' => sheet_last_row($rows)];
     }
-    usort($out, fn($a, $b) => (int)$a['id'] <=> (int)$b['id']);
+    usort($out, fn($a, $b) => ($b['last'] ?? 0) <=> ($a['last'] ?? 0)); // the game with the row added last first
     return $out;
 }
 
@@ -813,3 +819,262 @@ function sheet_export_forget(): void
 {
     @unlink(dirname(community_db_path()) . '/sheet-export-cache.json');
 }
+
+/* ---------------------------------------------------------------------------
+   Fix problems (Admin → Games → Google Sheet tool → "Fix problems"): what the
+   other lists skip, with ways to fix each one.
+   --------------------------------------------------------------------------- */
+
+/** A value in the sheet that the site can't use (src_new_game()'s message) → the column ('' when unknown) */
+function sheet_problem_column(string $msg): string
+{
+    foreach (['status' => 'status', 'source link' => 'url', 'release date' => 'release', 'screenshots id' => 'shots', 'pictures folder' => 'shots', 'name can' => 'title'] as $needle => $k) {
+        if (stripos($msg, $needle) !== false) return $k;
+    }
+    return '';
+}
+
+/** A game from its sheet rows, leaving out the values the site can't use. Returns [game, [left out]]. */
+function sheet_new_game_lenient(int $id, array $rows, array $vocab): array
+{
+    $left = [];
+    for ($i = 0; $i < 6; $i++) {
+        try {
+            return [src_new_game($id, $rows, $vocab), $left];
+        } catch (Throwable $e) {
+            $k = sheet_problem_column($e->getMessage());
+            if ($k === '' || $k === 'title' || in_array($k, $left, true)) throw $e;
+            $left[] = $k;
+            foreach ($rows as &$r) $r[SRC[$k]] = '';
+            unset($r);
+        }
+    }
+    throw new RuntimeException('too many values the site can\'t use');
+}
+
+/**
+ * The problems between the site and "source":
+ *  names:   the same id on both, but another name (the same game written differently, or a wrong id)
+ *  nosheet: a game on the site whose id isn't in the sheet (added with a wrong id?)
+ *  values:  a game only in the sheet that can't be added as it is (a value the site can't use)
+ * Each with suggestions: sheet games with a name like it [[id, name, score, on the site?]].
+ */
+function sheet_compare_problems(array $games, array $export): array
+{
+    require_once __DIR__ . '/sub_match.php';
+    $site = [];
+    foreach ($games as $g) $site[(string)$g['id']] = $g;
+    $names = []; // sheet id => name
+    foreach ((array)$export['games'] as $id => $rows) $names[(string)$id] = src_val(sheet_merged_row($rows), 'title');
+    $suggest = function (string $title, string $skip) use ($names, $site): array {
+        $out = [];
+        foreach ($names as $sid => $n) {
+            $sid = (string)$sid;
+            if ($sid === $skip || $n === '') continue;
+            $sc = title_score($title, $n);
+            if ($sc >= 70) $out[] = [$sid, $n, $sc, isset($site[$sid])];
+        }
+        usort($out, fn($a, $b) => $b[2] <=> $a[2]);
+        return array_slice($out, 0, 4);
+    };
+    $res = ['names' => [], 'nosheet' => [], 'values' => []];
+    foreach ($games as $g) {
+        $id = (string)$g['id'];
+        $rows = $export['games'][$id] ?? null;
+        if ($rows === null) {
+            $res['nosheet'][] = ['id' => $id, 'title' => (string)$g['title'], 'hidden' => !empty($g['hidden']), 'suggest' => $suggest((string)$g['title'], $id)];
+            continue;
+        }
+        if (sheet_same_game($g, $rows)) continue;
+        $sheetName = $names[$id] ?? '';
+        $taken = false; // the site's name is another game's in the sheet
+        foreach ($names as $sid => $n) if ((string)$sid !== $id && src_name_key($n) === src_name_key((string)$g['title'])) $taken = true;
+        $res['names'][] = ['id' => $id, 'title' => (string)$g['title'], 'sheet' => $sheetName, 'score' => title_score((string)$g['title'], $sheetName),
+            'rows' => $rows, 'taken' => $taken, 'hidden' => !empty($g['hidden']), 'suggest' => $suggest((string)$g['title'], $id)];
+    }
+    $vocab = src_vocab($games);
+    foreach ((array)$export['games'] as $id => $rows) {
+        $id = (string)$id;
+        if (isset($site[$id]) || src_deleted_game($rows) || ($names[$id] ?? '') === '') continue;
+        try {
+            src_new_game((int)$id, $rows, $vocab);
+        } catch (Throwable $e) {
+            $col = sheet_problem_column($e->getMessage());
+            $item = ['id' => $id, 'name' => $names[$id], 'error' => $e->getMessage(), 'rows' => sheet_row_list($rows), 'last' => sheet_last_row($rows),
+                'fixable' => $col !== '' && $col !== 'title', 'col' => $col, 'cells' => $col !== '' ? sheet_bad_cells($rows, $col, $vocab, $id) : [], 'owner' => null];
+            // a picture folder another game on the site uses: which game, and is it the same game?
+            if ($col === 'shots' && preg_match('/belongs to game #(\d+)/', $e->getMessage(), $m) && isset($site[$m[1]])) {
+                $o = $site[$m[1]];
+                $oRows = $export['games'][$m[1]] ?? null;
+                $item['owner'] = ['id' => $m[1], 'title' => (string)$o['title'], 'score' => title_score($names[$id], (string)$o['title']),
+                    'sheet' => $oRows ? src_val(sheet_merged_row($oRows), 'title') : null, 'folder' => src_val(sheet_merged_row($rows), 'shots'), 'pics' => array_slice(game_shots($o), 0, 3)];
+            }
+            $res['values'][] = $item;
+        }
+    }
+    $res['dupes'] = sheet_site_duplicates($games);
+    // the most likely to be the same game first; the newest problems first
+    usort($res['names'], fn($a, $b) => $b['score'] <=> $a['score']);
+    usort($res['nosheet'], fn($a, $b) => (int)$b['id'] <=> (int)$a['id']);
+    usort($res['values'], fn($a, $b) => $b['last'] <=> $a['last']);
+    return $res;
+}
+
+/** Links in "source link" without https:// in front that become good links with it: [row => [old, new]] */
+function sheet_url_fixes(array $rows): array
+{
+    $out = [];
+    foreach ($rows as $r) {
+        $u = trim((string)($r[SRC['url']] ?? ''));
+        if (src_blank($u) || preg_match('#^https?://\S+$#i', $u)) continue;
+        $fixed = preg_replace('#^(?:https?:?/*|//)#i', '', $u); // "http:/x", "//x", "https//x"
+        $fixed = 'https://' . $fixed;
+        if (preg_match('#^https://[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?$#i', $fixed) && (int)($r['_row'] ?? 0) > 0) $out[(int)$r['_row']] = [$u, $fixed];
+    }
+    return $out;
+}
+
+/**
+ * Games on the site that are probably the same game twice: the same name (also written a bit
+ * differently, or with the words in another order), or the same archive build in both.
+ * [['a' => game, 'b' => game, 'why' => text]], the surest first.
+ */
+function sheet_site_duplicates(array $games): array
+{
+    require_once __DIR__ . '/sub_match.php';
+    $stop = ['of', 'the', 'a', 'an', 'and', 'my', 'little', 'pony', 'mlp'];
+    $key = function (string $t) use ($stop): string {
+        $w = array_values(array_diff(explode(' ', title_norm($t)), $stop, ['']));
+        sort($w);
+        return implode(' ', $w);
+    };
+    $pairs = [];
+    $add = function (array $a, array $b, string $why, int $rank) use (&$pairs) {
+        if ((string)$a['id'] === (string)$b['id']) return;
+        [$a, $b] = (int)$a['id'] < (int)$b['id'] ? [$a, $b] : [$b, $a];
+        $k = $a['id'] . '-' . $b['id'];
+        if (!isset($pairs[$k])) $pairs[$k] = ['a' => $a, 'b' => $b, 'why' => [], 'rank' => 0];
+        $pairs[$k]['why'][] = $why;
+        $pairs[$k]['rank'] = max($pairs[$k]['rank'], $rank);
+    };
+    $byName = [];
+    $byKey = [];
+    foreach ($games as $g) {
+        $byName[src_name_key((string)$g['title'])][] = $g;
+        $k = $key((string)$g['title']);
+        if ($k !== '') $byKey[$k][] = $g;
+    }
+    foreach ($byName as $list) for ($i = 1; $i < count($list); $i++) $add($list[0], $list[$i], 'the same name', 3);
+    foreach ($byKey as $list) for ($i = 1; $i < count($list); $i++) $add($list[0], $list[$i], 'almost the same name', 2);
+    // the same archive build in two games (downloads or trash)
+    $owner = [];
+    foreach ($games as $g) {
+        $bids = array_keys(src_builds($g));
+        foreach ((array)($g['removedBuilds'] ?? []) as $r) if (preg_match('/^\d+$/', (string)($r['build'] ?? ''))) $bids[] = (string)$r['build'];
+        foreach (array_unique(array_map('strval', $bids)) as $bid) $owner[$bid][] = $g;
+    }
+    foreach ($owner as $bid => $list) for ($i = 1; $i < count($list); $i++) $add($list[0], $list[$i], 'build ' . $bid . ' in both', 4);
+    $out = array_values($pairs);
+    foreach ($out as &$p) $p['why'] = implode(', ', array_unique($p['why']));
+    unset($p);
+    usort($out, fn($x, $y) => $y['rank'] <=> $x['rank'] ?: (int)$y['b']['id'] <=> (int)$x['b']['id']);
+    return $out;
+}
+
+/**
+ * The cells of a game's rows in column $col that the site can't use, to fix them by hand:
+ * [['row' => n, 'value' => what is there, 'suggest' => a fixed value or '']]
+ */
+function sheet_bad_cells(array $rows, string $col, array $vocab, string $id): array
+{
+    $out = [];
+    $urlFix = $col === 'url' ? sheet_url_fixes($rows) : [];
+    foreach ($rows as $r) {
+        $row = (int)($r['_row'] ?? 0);
+        $v = trim((string)($r[SRC[$col]] ?? ''));
+        if ($row <= 0 || src_blank($v) || sheet_cell_ok($col, $v, $vocab, $id)) continue;
+        $suggest = match ($col) {
+            'url' => $urlFix[$row][1] ?? '',
+            'status' => '',
+            'release' => preg_match('/(\d{4})/', $v, $m) ? $m[1] : '',
+            default => '',
+        };
+        $out[] = ['row' => $row, 'value' => $v, 'suggest' => $suggest];
+    }
+    return $out;
+}
+
+/** Can the site use this value of column $col? (the same checks as src_apply()) */
+function sheet_cell_ok(string $col, string $v, array $vocab, string $id): bool
+{
+    $v = trim($v);
+    if (src_blank($v)) return true;
+    return match ($col) {
+        'url' => (bool)preg_match('#^https?://\S+$#i', $v),
+        'status' => isset(SRC_STATUS[mb_strtolower($v)]),
+        'release' => src_date($v) !== null,
+        'shots' => (bool)preg_match('/^\d+$/', $v) && !array_diff($vocab['shotUsers'][$v] ?? [], [$id]),
+        default => true,
+    };
+}
+
+/**
+ * Site -> sheet, versions only ("Missing versions in the sheet"): per game that is in both, the
+ * downloads of the site that have no row in "source" yet: archive builds (no row with that
+ * build id, not in the site's trash) and downloads with a link elsewhere (no row with that link in
+ * "source link"). Each would get a new row below the game's rows.
+ * [{id, title, kind: sheetversions, new: [{key, label, build|link, version, platform, hint}], rows, last}]
+ */
+function sheet_compare_sheet_versions(array $games, array $export): array
+{
+    $out = [];
+    foreach ($games as $g) {
+        $rows = $export['games'][(string)$g['id']] ?? null;
+        if ($rows === null || !sheet_same_game($g, $rows)) continue;
+        $builds = array_map(fn($r) => trim((string)($r[SRC['build']] ?? '')), $rows);
+        $links = array_map(fn($r) => trim((string)($r[SRC['url']] ?? '')), $rows);
+        $versions = array_map(fn($r) => mb_strtolower(trim(src_val($r, 'version'))), $rows);
+        $removed = array_map(fn($r) => (string)($r['build'] ?? ''), (array)($g['removedBuilds'] ?? []));
+        // a row with the same version (but without this build or link): maybe it's that one
+        $hint = fn(string $v) => $v !== '' && in_array(mb_strtolower($v), $versions, true) ? 'the sheet has a row with version “' . $v . '” already (without this build / link)' : '';
+        // the game's row without a version yet (made when the game was added): the oldest missing version goes there
+        $emptyRow = 0;
+        foreach ($rows as $r) if (src_blank(trim((string)($r[SRC['build']] ?? ''))) && src_blank(src_val($r, 'version'))) { $emptyRow = (int)($r['_row'] ?? 0); break; }
+        $new = [];
+        $linkSeen = [];
+        foreach (src_version_entries($g) as $e) {
+            unset($e['fill_empty']); // decided below (only when the sheet has a row without a version)
+            if ($e['build'] !== '') {
+                if (in_array($e['build'], $builds, true) || in_array($e['build'], $removed, true)) continue;
+                $label = trim($e['version'] . ' ' . $e['platform']) . ' · build ' . $e['build'];
+                $key = 'b' . $e['build'];
+            } else {
+                // the n-th download with this link: there already when the sheet has n rows with it (with a version);
+                // a row with the link but without a version is filled in
+                $nth = ($linkSeen[$e['link']] = ($linkSeen[$e['link']] ?? 0) + 1);
+                $has = array_keys($links, $e['link'], true);
+                $filled = array_values(array_filter($has, fn($i) => !src_blank(src_val($rows[$i], 'version'))));
+                $empty = array_values(array_diff($has, $filled));
+                if ($nth <= count($filled)) continue;
+                $label = trim($e['version'] . ' ' . $e['platform']) . ' · ' . $e['link'];
+                $key = 'l' . md5($e['link'] . '#' . $nth);
+                $use = $empty[$nth - count($filled) - 1] ?? null;
+                if ($use !== null) { $e['fill_empty'] = true; $label .= ' → fills row ' . (int)($rows[$use]['_row'] ?? 0) . ' (it has this link, but no version)'; if ((int)($rows[$use]['_row'] ?? 0) === $emptyRow) $emptyRow = 0; }
+            }
+            if (empty($e['fill_empty']) && $emptyRow) {
+                // the oldest missing version goes into the game's row that has no version yet
+                $e['fill_empty'] = true;
+                $label .= ' → goes in row ' . $emptyRow . ' (the game\'s row, no version yet)';
+                $emptyRow = 0;
+            }
+            $new[] = ['key' => $key, 'label' => $label, 'hint' => !empty($e['fill_empty']) ? '' : $hint($e['version']), 'entry' => $e];
+        }
+        if (!$new) continue;
+        $out[] = ['id' => (string)$g['id'], 'title' => (string)$g['title'], 'kind' => 'sheetversions', 'new' => $new, 'game' => $g,
+            'note' => count($new) . ' version' . (count($new) === 1 ? '' : 's') . ' missing in the sheet', 'rows' => sheet_row_list($rows), 'last' => sheet_last_row($rows),
+            'lines' => []];
+    }
+    usort($out, fn($a, $b) => ($b['last'] ?? 0) <=> ($a['last'] ?? 0));
+    return $out;
+}
+
