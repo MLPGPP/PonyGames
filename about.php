@@ -80,7 +80,7 @@ HTML
       <section class="about-section">
         <h2>Contact</h2>
         <ul>
-          <li>Email: <a href="mailto:littlehorseappreciator@proton.me">littlehorseappreciator@proton.me</a></li>
+          <li>Email: <a href="mailto:contact@pony.games">contact@pony.games</a></li>
           <li>We're open for the suggestions, let your voice be known <a href="https://forms.gle/9bsbD59P9hF9iNb59">here</a>.</li>
         </ul>
       </section>
@@ -90,10 +90,11 @@ HTML
         <h2>Credits</h2>
         <ul>
           <li>Original idea: Zaifer</li>
-          <li>Site design &amp; webdev: Sea Swirl, Gonderlane, Zaifer</li>
+          <li>Site design &amp; webdev: Sea Swirl, Gonderlane, Zaifer, Kaasy</li>
           <li>Hosting: Meen-Shei, Marius, Alethila</li>
           <li>Art: XallaanaCyoxCyor, Maddragon</li>
           <li>Game directory upkeep and management: MLP Game Preservation Project group, Sea Swirl, XallaanaCyoxCyor, GuessWho</li>
+          <li>Mod archival and management: Rhineeheart</li>
           <li>Game listings: submitted by community developers</li>
           <li>Resource assets: respective creators (see individual listings)</li>
           <li>
