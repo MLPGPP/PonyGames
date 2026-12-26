@@ -802,3 +802,59 @@ function all_bounties(): array
     return $cache;
 }
 
+// everything the Google Sheet has about one version of a game (its download): inc/version_fields.php
+require_once __DIR__ . '/version_fields.php';
+
+/**
+ * Forms with many rows (a game with 40+ downloads) send their list fields (name[] …) packed in one field
+ * "_packed" (JSON: name => [values], made by the page's script), because PHP drops every field after
+ * max_input_vars (usually 1000) without a word. This puts them back in $_POST as if sent one by one.
+ */
+function post_unpack(): void
+{
+    if (!isset($_POST['_packed']) || !is_string($_POST['_packed'])) return;
+    $packed = json_decode($_POST['_packed'], true);
+    unset($_POST['_packed']);
+    if (!is_array($packed)) return;
+    foreach ($packed as $name => $values) {
+        if (!is_string($name) || !preg_match('/^([^\[\]]+)((?:\[[^\[\]]*\])*)$/', $name, $m)) continue;
+        preg_match_all('/\[([^\[\]]*)\]/', $m[2], $parts);
+        foreach ((array)$values as $value) {
+            if (!is_scalar($value)) continue;
+            $ref = &$_POST[$m[1]];
+            foreach ($parts[1] as $part) {
+                if (!is_array($ref)) $ref = [];
+                if ($part === '') { $ref[] = null; end($ref); $ref = &$ref[key($ref)]; }
+                else $ref = &$ref[$part];
+            }
+            $ref = (string)$value;
+            unset($ref);
+        }
+    }
+}
+
+/**
+ * Safety net: PHP silently drops every form field after max_input_vars (usually 1000). If a form arrives with
+ * that many fields (the packing above didn't happen, e.g. no JavaScript), some are probably missing: refuse it
+ * instead of saving half the data.
+ */
+function post_guard(): void
+{
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || !$_POST) return;
+    $max = (int)ini_get('max_input_vars');
+    if ($max <= 0) return;
+    $count = 0;
+    array_walk_recursive($_POST, function () use (&$count) { $count++; });
+    if ($count < $max) return;
+    $msg = 'This form has more fields than the server takes at once, so some of it would get lost. Nothing was saved. Reload the page (with JavaScript on) and try again.';
+    http_response_code(413);
+    if (str_contains((string)($_SERVER['SCRIPT_NAME'] ?? ''), '/api/') || ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== '') {
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['ok' => false, 'error' => $msg], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    } else {
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<!doctype html><meta charset="utf-8"><title>Not saved</title><p>' . htmlspecialchars($msg) . '</p><p>Use your browser\'s back button to return to the form.</p>';
+    }
+    exit;
+}
+post_guard();

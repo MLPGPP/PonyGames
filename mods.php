@@ -26,7 +26,7 @@ function base_card(array $b): string
         'search' => mb_strtolower($b['name']), 'mods' => array_map('mod_filter_data', $b['mods'])];
     return '<article class="card card--base" data-item="' . h(json_encode($item, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) . '">'
         . '<div class="card__thumb-wrap"><img class="card__thumb" src="' . h($b['image']) . '" alt="" loading="lazy" /><span class="card__badge" data-mod-count>' . $n . ' mod' . ($n === 1 ? '' : 's') . '</span></div>'
-        . '<div class="card__body"><h2 class="card__title"><a class="card__link" href="' . h(mod_base_path($b['name'])) . '">' . h($b['name']) . '</a></h2>'
+        . '<div class="card__body"><h2 class="card__title"><a class="card__link" href="' . h(mod_base_path($b['slug'])) . '">' . h($b['name']) . '</a></h2>'
         . '<p class="card__author">' . h(implode(', ', array_map(fn($m) => (string)$m['title'], array_slice($b['mods'], 0, 3)))) . ($n > 3 ? ' and ' . ($n - 3) . ' more' : '') . '</p>'
         . ($b['info']['price'] !== '' ? '<div class="card__tags"><span class="tag base-price base-price--' . h($b['info']['price']) . '">Game: ' . h(BASE_PRICES[$b['info']['price']]) . '</span></div>' : '')
         . '</div></article>';
@@ -37,7 +37,7 @@ usort($mods, fn($x, $y) => strcmp((string)($y['dateAdded'] ?? ''), (string)($x['
 
 if ($base) {
     render_page_start('Pony mods for ' . $base['name'], 'games', 'Pony mods for ' . $base['name'] . ': ' . count($base['mods']) . ' mod' . (count($base['mods']) === 1 ? '' : 's') . ' that bring ponies into the game.', false, [
-        'canonical' => mod_base_path($base['name'])
+        'canonical' => mod_base_path($base['slug'])
     ]);
 } else {
     render_page_start($slug !== '' ? 'Game not found' : 'Pony mods', 'games', 'Pony mods for normal games: find the mods that bring ponies into the games you already play.', $slug !== '', [
@@ -109,7 +109,7 @@ $open = ['os', 'platform', 'requires'];
         <div class="games-head">
           <h1 class="page-title"><?= $base ? 'Pony mods for ' . h($base['name']) : 'Pony mods' ?></h1>
 <?php if ($base): ?>
-          <p class="games-head__sub"><span data-mods-count><?= count($mods) ?> mod<?= count($mods) === 1 ? '' : 's' ?></span> · Mods that bring ponies into <?= h($base['name']) ?> · <a href="/submit?mod&amp;base=<?= h(urlencode($base['name'])) ?>">Add a mod</a></p>
+          <p class="games-head__sub"><span data-mods-count><?= count($mods) ?> mod<?= count($mods) === 1 ? '' : 's' ?></span> · Mods that bring ponies into <?= h($base['name']) ?><?php if ($base['game']): ?> · <a href="<?= h(game_path($base['game'])) ?>">The game's page on Pony Games</a><?php endif ?> · <a href="/submit?mod&amp;base=<?= h(urlencode($base['name'])) ?>">Add a mod</a></p>
           <?= mod_base_box($base['name'], $base['info']) ?>
 <?php else: ?>
           <p class="games-head__sub"><?= count($mods) ?> mod<?= count($mods) === 1 ? '' : 's' ?> for <span data-mods-count><?= count($bases) ?> game<?= count($bases) === 1 ? '' : 's' ?></span> · Mods that bring ponies into games you already know · <a href="/submit?mod">Add a mod</a></p>

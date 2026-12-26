@@ -622,7 +622,10 @@ function src_links(array $g): array
         if (($d['type'] ?? '') === 'source' || ($d['buttonText'] ?? '') === 'Author Site') continue;
         // a version is known by its link: the same link twice counts once (the first one)
         if (isset($out[$u])) continue;
-        $out[$u] = ['version' => (string)($d['version'] ?? ''), 'platform' => src_sheet_platform((string)($d['label'] ?? '')), 'link' => $u, 'pos' => $pos] + src_version_meta($d);
+        $meta = src_version_meta($d);
+        unset($meta['x']['source link']); // a download elsewhere: its link is the row's "source link"
+        if (empty($meta['x'])) unset($meta['x']);
+        $out[$u] = ['version' => (string)($d['version'] ?? ''), 'platform' => src_sheet_platform((string)($d['label'] ?? '')), 'link' => $u, 'pos' => $pos] + $meta;
     }
     return $out;
 }
@@ -653,6 +656,10 @@ function src_version_meta(array $d): array
     if (($r = (string)($d['released'] ?? '')) !== '') $out['release'] = $r;
     if (($a = (string)($d['age'] ?? '')) !== '') $out['age'] = $a;
     if ($au = array_values(array_filter(array_map('strval', (array)($d['author'] ?? []))))) $out['author'] = implode(', ', src_sheet_list($au));
+    // the rest of what the sheet has about it (inc/version_fields.php): column => value
+    $x = [];
+    foreach (version_sheet_clean((array)($d['sheet'] ?? [])) as $k => $v) $x[VERSION_SHEET_FIELDS[$k][0]] = $v;
+    if ($x) { ksort($x); $out['x'] = $x; }
     return $out;
 }
 
@@ -667,6 +674,9 @@ function src_row_meta(array $r): array
     $a = src_val($r, 'age');
     if (!src_blank($a)) $out['age'] = mb_strtoupper(trim($a)) === trim($a) || in_array(mb_strtoupper(trim($a)), VERSION_AGES, true) ? mb_strtoupper(trim($a)) : trim($a);
     if ($au = src_list(src_val($r, 'author'))) $out['author'] = $au;
+    $sx = [];
+    foreach (VERSION_SHEET_FIELDS as $k => [$col]) if (!in_array($k, VERSION_SHEET_AUTO, true)) $sx[$k] = (string)($r[$col] ?? ''); // the screenshots id comes from the game
+    if ($sx = version_sheet_clean($sx)) $out['sheet'] = $sx;
     return $out;
 }
 
@@ -848,4 +858,68 @@ function source_changes(array $before, array $after, bool $full = true): array
     $deletes = [];
     foreach ($old as $id => $o) if (!isset($now[$id])) $deletes[] = ['id' => (string)$id, 'title' => src_sheet_name($o)];
     return ['changes' => $changes, 'adds' => $adds, 'deletes' => $deletes];
+}
+
+/**
+ * Fills what the site doesn't have yet from the game's rows in "source", without changing anything
+ * the site already has: the game's own empty fields (makers, descriptions, tags, characters, engine,
+ * playtime, release date, link) and, per version (matched by archive build id or by "source link"),
+ * its empty status, release date, age, makers and the sheet's other fields (inc/version_fields.php).
+ * Only for the same game (the name has to match). Returns [game, list of what was filled].
+ */
+function src_fill_empty(array $g, array $rows, array $vocab): array
+{
+    $filled = [];
+    if (!$rows || src_deleted_game($rows)) return [$g, $filled];
+    $same = false;
+    foreach ($rows as $r) if (src_same_name($g, src_val($r, 'title'))) $same = true;
+    if (!$same) return [$g, $filled];
+
+    // the game: what the sheet would make of it (without its picture folder: pictures aren't filled in,
+    // and a folder that another game uses would stop it)
+    $plain = array_map(function ($r) { $r[SRC['shots']] = ''; return $r; }, $rows);
+    try {
+        $sg = src_new_game((int)$g['id'], $plain, $vocab);
+    } catch (Throwable $e) {
+        $sg = null; // a value the site can't use: the game's own fields stay as they are, the versions still get theirs
+    }
+    $emptyText = fn($v) => trim((string)$v) === '' || in_array(mb_strtolower(trim((string)$v)), ['unknown', '?', 'n/a'], true);
+    $emptyList = fn($v) => !array_filter((array)$v, fn($x) => !$emptyText(is_array($x) ? ($x['label'] ?? '') : $x));
+    // the game's link: not one of its own downloads' links (a version's "source link"), or that download
+    // would show as the author site
+    $dlUrls = array_map(fn($d) => (string)($d['url'] ?? ''), array_filter((array)($g['downloads'] ?? []), 'is_array'));
+    if ($sg) foreach (['fullDescription', 'shortDescription', 'engine', 'playtime', 'releaseDate', 'url'] as $k) {
+        if ($k === 'url' && in_array((string)($sg['url'] ?? ''), $dlUrls, true)) continue;
+        if ($emptyText($g[$k] ?? '') && !$emptyText($sg[$k] ?? '')) { $g[$k] = $sg[$k]; $filled[] = $k; }
+    }
+    if ($sg) foreach (['author', 'tags', 'characters'] as $k) {
+        if ($emptyList($g[$k] ?? []) && !$emptyList($sg[$k] ?? [])) { $g[$k] = $sg[$k]; $filled[] = $k; }
+    }
+
+    // the versions
+    $byBuild = $byLink = [];
+    foreach ($rows as $r) {
+        $b = src_val($r, 'build');
+        if (preg_match('/^\d+$/', $b)) $byBuild[$b] ??= $r;
+        elseif (preg_match('#^https?://#', $u = src_val($r, 'url'))) $byLink[$u] ??= $r;
+    }
+    foreach ((array)($g['downloads'] ?? []) as $i => $d) {
+        $isBuild = preg_match('#^https?://(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $m);
+        $r = $isBuild ? ($byBuild[$m[1]] ?? null) : ($byLink[(string)($d['url'] ?? '')] ?? null);
+        if ($r === null) continue;
+        $meta = src_row_meta($r);
+        if (!$isBuild) unset($meta['sheet']['sourceLink']); // a link elsewhere: its link is the source link
+        $before = $d;
+        foreach (['status', 'released', 'age'] as $k) if (($d[$k] ?? '') === '' && ($meta[$k] ?? '') !== '') $d[$k] = $meta[$k];
+        if (!array_filter((array)($d['author'] ?? [])) && !empty($meta['author'])) $d['author'] = $meta['author'];
+        foreach ((array)($meta['sheet'] ?? []) as $k => $v) {
+            if (($d['sheet'][$k] ?? '') === '') { $d['sheet'] = (array)($d['sheet'] ?? []); $d['sheet'][$k] = $v; }
+        }
+        if (isset($d['sheet'])) $d['sheet'] = version_sheet_clean($d['sheet']);
+        if ($d != $before) {
+            $g['downloads'][$i] = $d;
+            $filled[] = 'version ' . (trim(($d['label'] ?? '') . ' ' . ($d['version'] ?? '')) ?: ($isBuild ? 'build ' . $m[1] : 'download'));
+        }
+    }
+    return [$g, array_values(array_unique($filled))];
 }

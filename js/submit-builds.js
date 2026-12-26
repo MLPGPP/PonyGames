@@ -6,7 +6,9 @@
   const rowsEl = document.getElementById("build-rows");
   const input = document.getElementById("build-input");
   const tpl = document.getElementById("build-row");
-  if (!rowsEl || !input || !tpl) return;
+  if (!rowsEl) return;
+  // games: a file can also be uploaded in a row of "Downloads & links" (its ⬆ Upload), in place of a link
+  const linkRowsEl = document.getElementById("link-rows");
   const max = Number(rowsEl.dataset.max || 5);
   const maxBytes = Number(rowsEl.dataset.maxBytes || 0);
   let busy = 0;
@@ -80,8 +82,8 @@
     }
   }
 
-  const rowsCount = () => rowsEl.querySelectorAll(".build-row").length;
-  async function upload(row, file) {
+  const rowsCount = () => rowsEl.querySelectorAll(".build-row").length + document.querySelectorAll(".link-row--file").length;
+  async function upload(row, file, tokenSel = "[name='build_token[]']") {
     const status = row.querySelector("[data-status]");
     const set = (t) => { status.textContent = t; };
     let token = null;
@@ -131,7 +133,7 @@
       }
       set("Checking that the file arrived whole…");
       const fin = await call("finish", { token, md5: md5.hex() });
-      row.querySelector("[name='build_token[]']").value = fin.token;
+      row.querySelector(tokenSel).value = fin.token;
       set(`✓ Uploaded (${mb(fin.size)}). It gets its archive number when a moderator accepts the submission.`);
       row.classList.add("is-done");
     } catch (err) {
@@ -139,14 +141,75 @@
       if (err.message === "cancelled") { row.remove(); return; }
       set(`✗ ${err.message}`);
       row.classList.add("is-error");
-      row.querySelector("[name='build_token[]']").value = "";
+      row.querySelector(tokenSel).value = "";
+      if (row.classList.contains("link-row--file")) unfileRow(row); // a row of "Downloads & links": a link can go in again
     } finally {
       busy--;
       row.classList.remove("is-busy");
     }
   }
 
-  input.addEventListener("change", () => {
+  // a file in a row of "Downloads & links"
+  function unfileRow(row) {
+    row.classList.remove("link-row--file", "is-done");
+    row.querySelector(".link-row__url label").hidden = false;
+    const up = row.querySelector(".link-row__upload");
+    if (up) up.hidden = false;
+    row.querySelector("[data-filename]").hidden = true;
+  }
+  if (linkRowsEl) {
+    // one per row: a link typed in → no ⬆ File in that row (until the link is emptied again)
+    const syncUpload = (row) => {
+      const up = row.querySelector(".link-row__upload");
+      if (!up || row.classList.contains("link-row--file")) return;
+      const hasUrl = row.querySelector("[name='link_url[]']").value.trim() !== "";
+      up.classList.toggle("is-off", hasUrl);
+      up.title = hasUrl ? "This row has a link. Empty it, or add a new row, to upload a file instead" : "Upload the file itself instead of a link";
+      up.querySelector("input").disabled = hasUrl;
+    };
+    linkRowsEl.addEventListener("input", (e) => { if (e.target.name === "link_url[]") syncUpload(e.target.closest(".link-row")); });
+    new MutationObserver(() => linkRowsEl.querySelectorAll(".link-row").forEach(syncUpload)).observe(linkRowsEl, { childList: true, subtree: true });
+    linkRowsEl.addEventListener("change", (e) => {
+      const inp = e.target.closest("[data-row-upload]");
+      if (!inp) return;
+      const file = inp.files && inp.files[0];
+      inp.value = "";
+      if (!file) return;
+      const row = inp.closest(".link-row");
+      if (row.querySelector("[name='link_url[]']").value.trim()) return; // a row has a link or a file, not both
+      const status = row.querySelector("[data-status]");
+      status.hidden = false;
+      row.classList.remove("is-error");
+      if (rowsCount() >= max) { status.textContent = `At most ${max} files per submission.`; return; }
+      if (maxBytes && file.size > maxBytes) { status.textContent = `“${file.name}” is too big (at most ${mb(maxBytes)}). Share a download link instead.`; return; }
+      row.classList.add("link-row--file");
+      row.querySelector("[name='link_url[]']").value = "";
+      row.querySelector(".link-row__url label").hidden = true;
+      inp.closest(".link-row__upload").hidden = true;
+      const name = row.querySelector("[data-filename]");
+      name.textContent = `📄 ${file.name} · ${mb(file.size)}`;
+      name.hidden = false;
+      // an uploaded file is a download; a guess for the platform from the file name
+      const type = row.querySelector("[name='link_type[]']");
+      if (!["download", "play", "source"].includes(type.value)) { type.value = "download"; type.dispatchEvent(new Event("change", { bubbles: true })); }
+      const label = row.querySelector("[name='link_label[]']");
+      const n = file.name.toLowerCase();
+      const guess = /\.apk$/.test(n) ? "Android" : /\.swf$/.test(n) ? "Flash" : /\.(exe|msi)$/.test(n) || /win/.test(n) ? "Windows" : /linux|\.appimage$|\.deb$/.test(n) ? "Linux" : /mac|osx|\.dmg$/.test(n) ? "OSX" : "";
+      if (guess && !label.value.trim()) { label.value = guess; label.dispatchEvent(new Event("change", { bubbles: true })); }
+      upload(row, file, "[name='link_file[]']");
+    });
+    // removing the row: stop the upload, or take the file out of the waiting folder
+    document.addEventListener("click", (e) => {
+      const rm = e.target.closest(".link-row__remove");
+      const row = rm && rm.closest(".link-row--file");
+      if (!row) return;
+      if (row.classList.contains("is-busy")) { row.cancelled = true; return; }
+      const token = row.querySelector("[name='link_file[]']").value;
+      if (token) call("abort", { token }).catch(() => {});
+    }, true);
+  }
+
+  if (input && tpl) input.addEventListener("change", () => {
     const file = input.files && input.files[0];
     input.value = "";
     if (!file) return;
@@ -169,6 +232,13 @@
     rowsEl.appendChild(p);
     setTimeout(() => p.remove(), 8000);
   }
+  // the ★ box fills the hidden field that goes with this file (build_rec[])
+  rowsEl.addEventListener("change", (e) => {
+    if (!e.target.matches("[data-rec]")) return;
+    const row = e.target.closest(".build-row");
+    const f = row && row.querySelector("[name='build_rec[]']");
+    if (f) f.value = e.target.checked ? "1" : "";
+  });
   rowsEl.addEventListener("click", async (e) => {
     const rm = e.target.closest("[data-remove]");
     if (!rm) return;

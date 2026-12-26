@@ -4,6 +4,7 @@
 declare(strict_types=1);
 require __DIR__ . '/../inc/mods.php';
 require __DIR__ . '/../inc/admin_ui.php';
+require_once __DIR__ . '/../inc/correction_drafts.php'; // mod corrections edited before they're accepted
 
 $csrf = admin_require();
 
@@ -21,6 +22,7 @@ $blank = fn(?int $id) => ['id' => $id, 'title' => '', 'base' => '', 'author' => 
 $errors = [];
 $posted = null;
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    post_unpack(); // the download rows' fields, packed in one by admin.js (inc/bootstrap.php)
     if (!admin_csrf_ok()) {
         $errors[] = 'Your session expired, please try again.';
     } else {
@@ -34,6 +36,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $r = mods_sheet_push();
                 $_SESSION['admin_flash'] = $r['ok'] ? 'Wrote ' . $r['rows'] . ' rows to the tab “mods” of the Google Sheet.' : 'Could not write to the Google Sheet: ' . $r['error'];
                 header('Location: mods.php'); exit;
+            }
+            if (!empty($_POST['subdraft'])) {
+                // a mod correction being edited before it's accepted: saved with the submission, not in mods.json
+                $cd = admin_correction_draft((int)$_POST['subdraft'], 'modedit');
+                if (!$cd || (string)$cd['sd']['draft']['modedit'] !== (string)($_POST['id'] ?? '')) throw new RuntimeException('This correction can\'t be edited anymore (it was accepted or rejected?).');
+                $old = $cd['sd']['draft']['json'];
+                $m = mod_from_post($_POST, $old);
+                $m['id'] = $old['id'];
+                $posted = $m;
+                if ($problems = mod_problems($m)) throw new RuntimeException(implode(' ', $problems));
+                $cd['sd']['draft']['json'] = $m;
+                $shotOrder = json_decode((string)($_POST['shots_order'] ?? ''), true);
+                if (is_array($shotOrder)) {
+                    $live = all_mods()[(string)$m['id']] ?? $old;
+                    $cd['sd']['shots'] = admin_correction_shots($live, $cd['sd'], $shotOrder, $_FILES['shot_files'] ?? null, true);
+                    unset($cd['sd']['images']);
+                }
+                $cd['sd'] = admin_subfile_details($cd['sd'], $_POST);
+                db()->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($cd['sd'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), (int)$_POST['subdraft']]);
+                $_SESSION['admin_flash'] = 'Saved with submission #' . (int)$_POST['subdraft'] . '. The mod on the site changes when you accept the correction.';
+                header('Location: mods.php?id=' . urlencode((string)$m['id']) . '&subdraft=' . (int)$_POST['subdraft']); exit;
             }
             $data = load_content('mods');
             $data['mods'] ??= [];
@@ -117,6 +140,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 save_content('mods', $data, ($isNew ? 'Added' : 'Edited') . " mod #$id " . $m['title']);
                 $_SESSION['admin_flash'] = ($isNew ? 'Added' : 'Saved') . " “{$m['title']}”.";
                 $subBack = (int)($_POST['sub'] ?? 0); // a draft of a submission: keep the link back to it
+                if ($subBack && !empty($_POST['subfile'])) {
+                    $sst = db()->prepare("SELECT data FROM submissions WHERE id = ? AND status = 'open'");
+                    $sst->execute([$subBack]);
+                    if ($sdS = json_decode((string)$sst->fetchColumn(), true)) {
+                        db()->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode(admin_subfile_details($sdS, $_POST), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $subBack]);
+                    }
+                }
                 header('Location: mods.php?id=' . urlencode($id) . ($subBack ? '&sub=' . $subBack : '')); exit;
             }
         } catch (Throwable $e) {
@@ -128,6 +158,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 $mods = all_mods();
 $isNew = isset($_GET['new']);
 $editing = $posted ?? (isset($_GET['id']) ? ($mods[(string)$_GET['id']] ?? null) : null);
+// a mod correction being edited before it's accepted (Admin → a submission → "Edit before accepting")
+$corrDraft = (int)($_POST['subdraft'] ?? $_GET['subdraft'] ?? 0);
+$corrInfo = $corrDraft ? admin_correction_draft($corrDraft, 'modedit') : null;
+if ($corrDraft && (!$corrInfo || (string)$corrInfo['sd']['draft']['modedit'] !== (string)($_GET['id'] ?? $_POST['id'] ?? ''))) {
+    $errors[] = 'Submission #' . $corrDraft . ' has no correction to edit anymore (it was accepted or rejected?). This is the mod as it is on the site.';
+    $corrDraft = 0;
+    $corrInfo = null;
+}
+if ($corrInfo && !$posted) $editing = $corrInfo['sd']['draft']['json'];
 if ($isNew && !$editing) $editing = $blank(null);
 $baseNames = array_values(array_unique(array_filter(array_map(fn($m) => trim((string)($m['base'] ?? '')), $mods))));
 sort($baseNames, SORT_NATURAL | SORT_FLAG_CASE);
@@ -154,6 +193,12 @@ if (isset($_GET['game'])):
     <div class="panel">
       <div class="grid2">
         <label>Name <span class="muted">as the site shows it</span><input name="base_name" value="<?= h($gname) ?>"></label>
+<?php $setGame = (string)($stored['game'] ?? ''); $autoGame = pony_game_by_title($gname) ?? pony_game_by_title(trim((string)($gameMods[0]['base'] ?? ''))); ?>
+        <label>Pony game on this site <span class="muted">its id, so its page and these mods link to each other; 0 = none, empty = the game with the same name</span>
+          <input name="base_game" list="pony-games" inputmode="numeric" value="<?= h($setGame) ?>" placeholder="<?= h($autoGame ? 'Same name: #' . $autoGame['id'] . ' ' . $autoGame['title'] : 'Empty: no pony game with this name') ?>">
+          <datalist id="pony-games"><?php foreach (all_games() as $pg): ?><option value="<?= h((string)$pg['id']) ?>"><?= h((string)$pg['title']) ?></option><?php endforeach ?></datalist>
+<?php if ($setGame !== '' && $setGame !== '0' && ($sg = find_game($setGame))): ?>          <span class="muted">Now: <a href="games.php?id=<?= h(urlencode($setGame)) ?>">#<?= h($setGame) ?> <?= h((string)$sg['title']) ?></a><?= game_hidden($sg) ? ' (hidden, so not linked yet)' : '' ?></span><?php endif ?>
+        </label>
         <label>Made by <span class="muted">developer / publisher</span><input name="base_developer" value="<?= h($info['developer']) ?>" placeholder="Mojang Studios"></label>
         <label>Price <select name="base_price"><option value="">?</option><?php foreach (BASE_PRICES as $k => $l): ?><option value="<?= $k ?>"<?= $info['price'] === $k ? ' selected' : '' ?>><?= h($l) ?></option><?php endforeach ?></select></label>
         <fieldset><legend>Platforms</legend>
@@ -188,23 +233,37 @@ if (isset($_GET['game'])):
 <?php
   // a draft of an open submission ("Edit before publishing" on the submission): say so, with the way back
   $draftOf = null;
-  if (!$newMod) {
-      foreach (db()->query("SELECT id, data FROM submissions WHERE status = 'open' AND kind = 'mod'") as $sr) {
+  $draftFiles = [];
+  if (!$newMod && !$corrDraft) {
+      // only the newest submission (open or done) that names this mod counts: older ones had a draft that was deleted
+      $newest = 0;
+      foreach (db()->query("SELECT id, data FROM submissions WHERE kind = 'mod' ORDER BY id DESC") as $sr) {
+          if ((string)(json_decode((string)$sr['data'], true)['draft']['mod'] ?? '') === (string)$m['id']) { $newest = (int)$sr['id']; break; }
+      }
+      foreach (db()->query("SELECT id, data FROM submissions WHERE status = 'open' AND kind = 'mod' AND id = " . $newest) as $sr) {
           $sdx = json_decode((string)$sr['data'], true);
-          if ((string)($sdx['draft']['mod'] ?? '') === (string)$m['id']) { $draftOf = (int)$sr['id']; break; }
+          if ((string)($sdx['draft']['mod'] ?? '') === (string)$m['id']) { $draftOf = (int)$sr['id']; $draftFiles = (array)($sdx['files'] ?? []); break; }
       }
   }
-  if ($draftOf): ?>
+  if ($corrDraft) { $draftFiles = (array)($corrInfo['sd']['files'] ?? []); }
+  if ($corrDraft): ?>
+  <p class="flash">Correction from <strong>submission #<?= (int)$corrDraft ?></strong>, not on the site yet: change what you like and save. Saving keeps it with the submission; mod #<?= h((string)$m['id']) ?> on the site changes when you accept the correction. Its pictures and the mod files sent with it can be changed here too; builds can't be uploaded. <a href="./?view=submission&amp;id=<?= (int)$corrDraft ?>">Back to the submission to accept it →</a></p>
+<?php elseif ($draftOf): ?>
   <p class="flash">Draft from <strong>submission #<?= $draftOf ?></strong>: change what you like, upload builds and save. It stays hidden until you accept the submission. <a href="./?view=submission&amp;id=<?= $draftOf ?>">Back to the submission to accept it →</a></p>
 <?php endif ?>
-  <h2><?= $newMod ? 'New mod' : 'Edit mod #' . h((string)$m['id']) ?></h2>
-  <form method="post" enctype="multipart/form-data" class="editor">
+<?php $filesSub = $corrDraft ?: $draftOf; foreach ($draftFiles as $f): // the delete buttons of the waiting files (in the downloads) belong to these forms ?>
+  <form method="post" action="./" id="subfile-<?= h((string)$f['token']) ?>" hidden><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= (int)$filesSub ?>"><input type="hidden" name="token" value="<?= h((string)$f['token']) ?>"><input type="hidden" name="back" value="mods.php?id=<?= h(rawurlencode((string)$m['id'])) ?><?= $corrDraft ? '&amp;subdraft=' . (int)$corrDraft : '' ?>"><input type="hidden" name="do" value="sub-file-delete"></form>
+<?php endforeach ?>
+  <h2><?= $newMod ? 'New mod' : ($corrDraft ? 'Correction of mod #' . h((string)$m['id']) . ' (submission #' . (int)$corrDraft . ')' : 'Edit mod #' . h((string)$m['id'])) ?></h2>
+  <form method="post" enctype="multipart/form-data" class="editor" data-pack>
     <input type="hidden" name="csrf" value="<?= h($csrf) ?>">
     <input type="hidden" name="id" value="<?= $newMod ? '' : h((string)$m['id']) ?>">
     <input type="hidden" name="do" value="save">
-<?php if ($draftOf): ?>    <input type="hidden" name="sub" value="<?= (int)$draftOf ?>">
+<?php if ($corrDraft): ?>    <input type="hidden" name="subdraft" value="<?= (int)$corrDraft ?>">
+<?php elseif ($draftOf): ?>    <input type="hidden" name="sub" value="<?= (int)$draftOf ?>">
 <?php endif ?>
     <div class="panel">
+      <h3>Basics</h3>
       <div class="grid2">
         <label class="span2">Title <input name="title" required value="<?= h((string)$m['title']) ?>"></label>
         <label>Visibility <select name="visibility"><?php foreach (GAME_VISIBILITY as $vk => $vl): ?><option value="<?= h($vk) ?>"<?= game_visibility($m) === $vk ? ' selected' : '' ?>><?= h($vl) ?></option><?php endforeach ?></select></label>
@@ -223,6 +282,12 @@ if (isset($_GET['game'])):
         <fieldset class="span2"><legend>Characters</legend>
           <div class="chips"><?php foreach (MOD_CHARACTERS as $c): ?><label class="chip"><input type="checkbox" name="characters[]" value="<?= h($c) ?>"<?= in_array($c, (array)($m['characters'] ?? []), true) ? ' checked' : '' ?>><span><?= h($c) ?></span></label><?php endforeach ?></div>
         </fieldset>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>Description</h3>
+      <div class="grid2">
         <label class="span2">Short description <input name="shortDescription" maxlength="<?= GAME_SHORT_MAX ?>" value="<?= h(game_own_short_description($m)) ?>" placeholder="<?= h(game_short_description((string)$m['fullDescription'])) ?>">
           <span class="muted">One line for the cards. Empty: the first 50 characters of the description.</span></label>
         <label class="span2">Description <textarea name="fullDescription" rows="6"><?= h((string)$m['fullDescription']) ?></textarea></label>
@@ -270,7 +335,7 @@ if (isset($_GET['game'])):
 <?php
       // mod builds go in the archive's own folder for mods (inc/filebrowser.php, admin/builds.php)
       require_once __DIR__ . '/../inc/filebrowser.php';
-      $builds = !$newMod && fb_mods_enabled();
+      $builds = !$corrDraft && fb_mods_enabled(); // not in a correction that isn't accepted yet (a new mod: its builds go up before it's saved)
       $canRemoveBuilds = admin_can_manage_accounts();
       $buildBox = function (array $d) use ($builds, $canRemoveBuilds): string {
           $b = (string)($d['build'] ?? '');
@@ -284,37 +349,61 @@ if (isset($_GET['game'])):
       };
 ?>
       <h3>Downloads</h3>
+<?php if ($draftFiles): ?>
+      <div class="draft-files">
+        <h4>Mod files sent with submission #<?= (int)$filesSub ?> <span class="muted">(waiting, not in the archive yet)</span></h4>
+        <p class="muted">These get the next mod build numbers, and become downloads of this mod, when you accept the submission (with “put the mod files in the archive” ticked). Download one to check it, change its label or version (saved with the mod), or delete it if it shouldn't go in.</p>
+        <table class="list">
+          <tr><th>File</th><th>Size</th><th>Label</th><th>Version</th><th>MD5</th><th></th></tr>
+<?php foreach ($draftFiles as $f): ?>
+          <tr><td><a href="sub-file.php?sub=<?= (int)$filesSub ?>&amp;token=<?= h((string)$f['token']) ?>" title="Download it to check it"><?= h((string)$f['name']) ?></a></td>
+            <td class="nowrap"><?= h(number_format((int)($f['size'] ?? 0) / 1048576, 1)) ?> MB</td>
+            <td><input name="subfile[<?= h((string)$f['token']) ?>][label]" value="<?= h((string)($f['label'] ?? '')) ?>" placeholder="Label" size="12"></td>
+            <td><input name="subfile[<?= h((string)$f['token']) ?>][version]" value="<?= h((string)($f['version'] ?? '')) ?>" placeholder="Version" size="8"></td><td><code><?= h((string)($f['md5'] ?? '')) ?></code></td>
+            <td class="nowrap"><a class="button small" href="sub-file.php?sub=<?= (int)$filesSub ?>&amp;token=<?= h((string)$f['token']) ?>">Download</a>
+              <button type="submit" class="small danger" form="subfile-<?= h((string)$f['token']) ?>" data-confirm="Delete <?= h((string)$f['name']) ?> from the waiting folder? (Save your changes to this mod first.)">Delete</button></td></tr>
+<?php endforeach ?>
+        </table>
+      </div>
+<?php endif ?>
 <?php if ($builds): ?>
       <p class="muted">“Upload file” puts the mod's file in the archive's mods folder (source “<?= h(fb_mods_source()) ?>”) with the next free number and its MD5, and fills in the row: its link becomes <code><?= h(mod_build_url('<nr>')) ?></code>. Save the mod afterwards. In a row that already has a number, the upload replaces its file. Keep this page open until it says done.</p>
 <?php elseif (!$newMod): ?>
       <p class="muted">Uploading mod files isn't set up yet: the FileBrowser user needs a source called “m” for mods (or FILEBROWSER_MODS_SOURCE in .env). Links to Modrinth, CurseForge… work as they are.</p>
 <?php endif ?>
-      <div class="rows" data-rows="dl" data-builds-game="<?= h((string)($m['id'] ?? '')) ?>" data-builds-collection="mods" data-csrf="<?= h($csrf) ?>">
-        <?php foreach ((array)$m['downloads'] as $d): ?>
-        <div class="dlrow">
+<?php
+      // a download's row, as in the game editor: the link, then its platforms and where it's shared, then "About this version"
+      $modHints = [];
+      foreach (array_keys(MOD_DL_FIELDS) as $hk) $modHints[$hk] = mod_field_text($m, $hk);
+      $dlRow = function (array $d) use ($buildBox, $modHints): string {
+          ob_start(); ?>
+        <div class="dlrow dlrow--mod">
           <input name="dl_label[]" value="<?= h((string)($d['label'] ?? '')) ?>" placeholder="Label (Java, Bedrock…)">
           <input name="dl_version[]" value="<?= h((string)($d['version'] ?? '')) ?>" placeholder="Version">
           <input name="dl_url[]" value="<?= h((string)($d['url'] ?? '')) ?>" placeholder="https://" class="url">
-          <input name="dl_button[]" value="<?= h((string)($d['buttonText'] ?? '')) ?>" placeholder="Button text">
-          <input name="dl_distributor[]" list="mod-platforms" value="<?= h(mod_download_distributor($d)) ?>" placeholder="Distributing platform" title="Distributing platform: Modrinth, CurseForge… (empty: worked out from the link)">
-          <span class="dlrow__os" title="What it runs on"><input type="hidden" name="dl_os[]" value="<?= h(implode(',', (array)($d['platforms'] ?? []))) ?>"><?php foreach (MOD_OS as $k => $l): ?><label class="chip chip--small"><input type="checkbox" data-os value="<?= $k ?>"<?= in_array($k, (array)($d['platforms'] ?? []), true) ? ' checked' : '' ?>><span><?= h($l) ?></span></label><?php endforeach ?></span>
+          <input name="dl_os[]" value="<?= h(implode(', ', array_intersect_key(MOD_OS, array_flip((array)($d['platforms'] ?? []))))) ?>" list="mod-os" data-multi-list="mod-os" placeholder="Platforms (pick, comma between)" title="What this download runs on: Windows, Linux, OSX, Android…">
           <select name="dl_type[]"><?php foreach (['' => 'auto', 'download' => 'download', 'web' => 'play (web)', 'source' => 'mod page'] as $k => $l): ?><option value="<?= $k ?>"<?= ($d['type'] ?? '') === $k ? ' selected' : '' ?>><?= $l ?></option><?php endforeach ?></select>
-          <select name="dl_show[]"><option value="">On the site</option><option value="hidden"<?= !empty($d['hidden']) ? ' selected' : '' ?>>Hidden</option></select>
           <button type="button" class="small" data-remove-row>remove</button>
-          <?= $buildBox($d) ?>
+          <div class="dlrow__meta">
+            <input name="dl_distributor[]" list="mod-platforms" value="<?= h($d ? mod_download_distributor($d) : '') ?>" placeholder="Distributing platform" title="Distributing platform: Modrinth, CurseForge… (empty: worked out from the link)">
+          </div>
+          <details class="dlrow__more"><summary>About this version <span class="muted">(<?= count((array)($d['info'] ?? [])) ?> of its own; empty: the mod's)</span></summary>
+            <div class="dlrow__more-fields"><?= mod_dl_inputs((array)($d['info'] ?? []), 'dl_mi', $modHints, 'admin') ?></div></details>
+          <div class="dlrow__build-line">
+            <select name="dl_show[]" title="Hidden: the download stays here, but isn't shown on the site"><option value="">On the site</option><option value="hidden"<?= !empty($d['hidden']) ? ' selected' : '' ?>>Hidden</option></select>
+            <button type="button" class="small" data-move-row="-1" title="Move up">↑</button><button type="button" class="small" data-move-row="1" title="Move down">↓</button>
+            <?= $buildBox($d) ?>
+          </div>
         </div>
-        <?php endforeach ?>
+<?php     return (string)ob_get_clean();
+      }; ?>
+      <datalist id="mod-os"><?php foreach (MOD_OS as $osLabel): ?><option value="<?= h($osLabel) ?>"><?php endforeach ?></datalist>
+      <p class="muted">Per label; drag a row by ⠿ (or ↑ ↓) to change the order. A version's own info (“About this version”) left empty: the mod's from above.</p>
+      <div class="rows" data-rows="dl" data-group-rows=".dlrow" data-group-label="dl_label[]" data-group-empty="No label yet" data-builds-game="<?= $newMod ? 'new' : h((string)($m['id'] ?? '')) ?>" data-builds-collection="mods" data-csrf="<?= h($csrf) ?>">
+<?php foreach ((array)$m['downloads'] as $d) echo $dlRow((array)$d); ?>
       </div>
       <button type="button" data-add-row="dl">＋ Download link</button>
-      <template data-template="dl"><div class="dlrow">
-        <input name="dl_label[]" placeholder="Label (Java, Bedrock…)"><input name="dl_version[]" placeholder="Version">
-        <input name="dl_url[]" placeholder="https://" class="url"><input name="dl_button[]" placeholder="Button text">
-        <input name="dl_distributor[]" list="mod-platforms" placeholder="Distributing platform">
-        <span class="dlrow__os" title="What it runs on"><input type="hidden" name="dl_os[]" value=""><?php foreach (MOD_OS as $k => $l): ?><label class="chip chip--small"><input type="checkbox" data-os value="<?= $k ?>"><span><?= h($l) ?></span></label><?php endforeach ?></span>
-        <select name="dl_type[]"><option value="">auto</option><option value="download">download</option><option value="web">play (web)</option><option value="source">mod page</option></select>
-        <select name="dl_show[]"><option value="">On the site</option><option value="hidden">Hidden</option></select>
-        <button type="button" class="small" data-remove-row>remove</button>
-        <?= $buildBox([]) ?></div></template>
+      <template data-template="dl"><?= $dlRow([]) ?></template>
 <?php $inTrash = array_filter((array)($m['removedBuilds'] ?? []), fn($r) => empty($r['purged'])); ?>
 <?php if ($inTrash): ?>
       <div class="removed-builds">
@@ -333,7 +422,11 @@ if (isset($_GET['game'])):
 
     <div class="panel" id="pictures">
       <h3>Pictures &amp; videos</h3>
-      <?php $tiles = array_map(fn($p) => ['path' => $p, 'managed' => folder_shot_parts(MOD_SHOT_FOLDER, $p) !== null], mod_shots($m)); ?>
+<?php if ($corrDraft): ?>
+      <p class="muted">These are the pictures the mod gets with this correction (new ones from the sender included): remove the ones you don't want, change the order, crop, or add your own. Saved with the submission; the mod's pictures change when you accept it.</p>
+<?php endif ?>
+      <?php $tiles = $corrDraft ? admin_correction_tiles(all_mods()[(string)$m['id']] ?? $m, $corrInfo['sd'], true)
+        : array_map(fn($p) => ['path' => $p, 'managed' => folder_shot_parts(MOD_SHOT_FOLDER, $p) !== null], mod_shots($m)); ?>
       <div id="shot-editor" class="shot-editor" data-tiles="<?= h(json_encode($tiles, JSON_UNESCAPED_SLASHES)) ?>">
         <p class="muted shot-help">Drag the pictures into the best order (or use ← →); the first one is the picture on the card. ★ makes a picture the first,
           ✂ crops, 🗑 removes. When you save, they're stored as <code><?= MOD_SHOT_FOLDER ?>/<?= $newMod ? '&lt;new id&gt;' : h((string)$m['id']) ?>/0, 1, 2…</code></p>
@@ -348,9 +441,9 @@ if (isset($_GET['game'])):
       <label>Videos <span class="muted">YouTube links or https links to a video file, one per line: shown after the pictures</span>
         <textarea name="videos" rows="2" placeholder="https://www.youtube.com/watch?v=…"><?= h(implode("\n", array_filter((array)($m['videos'] ?? []), 'is_string'))) ?></textarea></label>
     </div>
-    <div class="savebar"><button class="primary"><?= $newMod ? 'Add mod' : 'Save changes' ?></button> <a href="mods.php">Cancel</a></div>
+    <div class="savebar"><button class="primary"><?= $newMod ? 'Add mod' : ($corrDraft ? 'Save with the submission' : 'Save changes') ?></button> <a href="mods.php">Cancel</a></div>
   </form>
-<?php if (!$newMod): ?>
+<?php if (!$newMod && !$corrDraft): ?>
   <details class="panel danger-zone">
     <summary><strong>Delete this mod</strong></summary>
     <form method="post" class="stack">
@@ -433,7 +526,9 @@ if (isset($_GET['game'])):
   <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=31"></script>
+<script src="admin.js?v=39"></script>
+<script src="/js/row-groups.js?v=2"></script>
+<script src="/js/multi-list.js?v=2"></script>
 <script src="/js/shot-editor.js?v=1"></script>
 <script src="screenshots.js?v=3"></script>
 </body></html>

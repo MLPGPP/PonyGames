@@ -153,7 +153,15 @@ foreach (array_slice((array)($body['games'] ?? []), 0, 200) as $game) {
         if (!preg_match('/^\d+$/', $id) || !isset($index[$id])) { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; }
         $site = $games[$index[$id]];
         [$g, $changed] = src_sync_builds($site, $rows, [], false);
-        if (!$changed) { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; } // nothing to do: not logged
+        // what the site doesn't have yet (empty there) is filled in from the sheet; nothing the site has is changed
+        [$g, $filledIn] = src_fill_empty($g, $rows, $vocab);
+        if (!$changed && !$filledIn) { $results[] = ['id' => $id, 'rows' => $rowNos, 'skipped' => true]; continue; } // nothing to do: not logged
+        if (!$changed) {
+            $games[$index[$id]] = $g;
+            $what[] = '#' . $g['id'] . ' ' . $g['title'] . ' (filled in from the sheet: ' . implode(', ', array_slice($filledIn, 0, 8)) . (count($filledIn) > 8 ? '…' : '') . ')';
+            $results[] = ['id' => $id, 'rows' => $rowNos, 'filled' => $filledIn];
+            continue;
+        }
         // to be safe when ids moved: the name has to be the game's name on the site
         $same = false;
         foreach ($rows as $r) if (src_same_name($site, src_val($r, 'title'))) $same = true;
@@ -163,7 +171,7 @@ foreach (array_slice((array)($body['games'] ?? []), 0, 200) as $game) {
                 . '" here, so its broken builds were not taken off the site. Did the ids move (a name added or changed in a row above)?');
         }
         $games[$index[$id]] = $g;
-        $what[] = '#' . $g['id'] . ' ' . $g['title'] . ' (broken builds off the site)';
+        $what[] = '#' . $g['id'] . ' ' . $g['title'] . ' (broken builds off the site' . ($filledIn ? '; filled in: ' . implode(', ', array_slice($filledIn, 0, 8)) : '') . ')';
         $results[] = ['id' => $id, 'rows' => $rowNos, 'changed' => $changed];
     } catch (Throwable $ex) {
         $results[] = ['id' => $id, 'rows' => $rowNos, 'error' => $ex->getMessage()];

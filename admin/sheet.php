@@ -13,11 +13,12 @@ require_once __DIR__ . '/../inc/sheet_compare.php';
 
 $csrf = admin_require();
 // rows: every row compared, per difference a choice · missing / versions: only in the sheet · missing-sheet: only on the site · descriptions: a check
-$dir = in_array($_GET['compare'] ?? '', ['rows', 'missing', 'versions', 'missing-sheet', 'versions-sheet', 'descriptions', 'fix'], true) ? (string)$_GET['compare'] : '';
+$dir = in_array($_GET['compare'] ?? '', ['rows', 'missing', 'versions', 'missing-sheet', 'versions-sheet', 'descriptions', 'fix', 'versioninfo'], true) ? (string)$_GET['compare'] : '';
 // "Compare all rows": which columns, also empty cells, a name or id, the page
 $rowKeys = array_values(array_intersect(array_keys(SHEET_ROW_KEYS), (array)($_GET['cols'] ?? array_keys(SHEET_ROW_KEYS))));
 $rowEmpty = !empty($_GET['empty']);
 $rowNewest = !empty($_GET['newest']);
+$rowPer = !empty($_GET['per']); // one game at a time
 $rowQ = trim((string)($_GET['q'] ?? ''));
 $rowPage = max(1, (int)($_GET['page'] ?? 1));
 $errors = [];
@@ -97,6 +98,41 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     . ($problems ? ' Not done: ' . implode('; ', array_slice($problems, 0, 10)) . (count($problems) > 10 ? '…' : '') : '');
                 $back = (string)($_POST['back'] ?? '');
                 header('Location: ' . (preg_match('#^sheet\.php(\?[^\r\n]*)?$#', $back) ? $back : 'sheet.php')); exit;
+            } catch (Throwable $e) {
+                $errors[] = 'Nothing was changed: ' . $e->getMessage();
+            }
+        }
+        if (($_POST['do'] ?? '') === 'fill-empty') {
+            // every game: what's empty on the site is filled in from the sheet (nothing the site has changes)
+            try {
+                $export = sheet_export();
+                $data = load_content('games');
+                $games = (array)($data['games'] ?? []);
+                $vocab = src_vocab($games);
+                $done = $skipped = [];
+                $n = 0;
+                foreach ($games as $i => $g) {
+                    $rows = $export['games'][(string)$g['id']] ?? null;
+                    if (!$rows) continue;
+                    try {
+                        [$ng, $filled] = src_fill_empty($g, $rows, $vocab);
+                    } catch (Throwable $e) {
+                        $skipped[] = '#' . $g['id'] . ': ' . $e->getMessage(); // this game only
+                        continue;
+                    }
+                    if (!$filled) continue;
+                    $games[$i] = $ng;
+                    $n += count($filled);
+                    $done[] = '#' . $g['id'] . ' ' . $g['title'];
+                }
+                if ($done) {
+                    $data['games'] = $games;
+                    $GLOBALS['SKIP_SHEET_SYNC'] = true; // it comes from the sheet
+                    save_content('games', $data, 'Sheet → site: filled in empty info of ' . count($done) . ' games: ' . implode('; ', array_slice($done, 0, 20)) . (count($done) > 20 ? '…' : ''));
+                }
+                $_SESSION['admin_flash'] = $done ? 'Filled in empty info of ' . count($done) . ' games from the sheet (' . $n . ' fields or versions). Nothing the site already had was changed; Roll back is under Recent changes in Admin → Games.' : 'Nothing to fill in: the site has everything the sheet has.';
+                if ($skipped) $_SESSION['admin_flash'] .= ' Skipped ' . count($skipped) . ': ' . implode('; ', array_slice($skipped, 0, 5)) . (count($skipped) > 5 ? '…' : '');
+                header('Location: sheet.php'); exit;
             } catch (Throwable $e) {
                 $errors[] = 'Nothing was changed: ' . $e->getMessage();
             }
@@ -216,12 +252,32 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             }
             header('Location: sheet.php?compare=fix' . (($f = (string)($_POST['back'] ?? '')) !== '' ? '#' . rawurlencode($f) : '')); exit;
         }
-        if (($_POST['do'] ?? '') !== 'apply-rows') try {
+        if (!in_array($_POST['do'] ?? '', ['apply-rows', 'fill-empty'], true)) try {
             if (!$pick) throw new RuntimeException('Tick at least one game.');
             $export = sheet_export();
             $data = load_content('games');
             $games = (array)($data['games'] ?? []);
-            if (($_POST['do'] ?? '') === 'apply-sheet-versions') {
+            if (($_POST['do'] ?? '') === 'apply-version-info') {
+                // everything the sheet knows about the versions: the ticked values go into their downloads
+                $index = [];
+                foreach ($games as $i => $g) $index[(string)$g['id']] = $i;
+                $chosen = (array)($_POST['vi'] ?? []);
+                $done = [];
+                $n = 0;
+                foreach (sheet_compare_version_info($games, $export) as $it) {
+                    $want = array_map('strval', (array)($chosen[$it['id']] ?? []));
+                    if (!$want || !isset($index[$it['id']])) continue;
+                    $games[$index[$it['id']]] = sheet_apply_version_info($games[$index[$it['id']]], $it, $want);
+                    $n += count($want);
+                    $done[] = '#' . $it['id'] . ' ' . $it['title'];
+                }
+                if (!$done) throw new RuntimeException('Nothing to take over anymore (the sheet or the site changed since?).');
+                $data['games'] = $games;
+                $GLOBALS['SKIP_SHEET_SYNC'] = true; // it comes from the sheet
+                save_content('games', $data, 'Sheet → site: version info of ' . count($done) . ' games (' . $n . ' values): ' . implode('; ', array_slice($done, 0, 20)) . (count($done) > 20 ? '…' : ''));
+                $_SESSION['admin_flash'] = 'Took ' . $n . ' values of the versions of ' . count($done) . ' games from the sheet.';
+                header('Location: sheet.php?compare=versioninfo' . (($pg = (int)($_POST['page'] ?? 0)) > 1 ? '&page=' . $pg : '')); exit;
+            } elseif (($_POST['do'] ?? '') === 'apply-sheet-versions') {
                 // versions of the site without a row in "source": a new row each, below their game
                 $chosen = (array)($_POST['v'] ?? []);
                 $changes = [];
@@ -265,7 +321,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     foreach ($new as $d) if (($d['label'] ?? '') !== '' && $d['label'] !== 'Download' && !in_array($d['label'], $plats, true)) $plats[] = $d['label'];
                     $g['platforms'] = $plats;
                     $games[$index[$it['id']]] = $g;
-                    $done[] = '#' . $it['id'] . ' ' . $it['title'] . ' (' . implode(', ', array_map(fn($d) => trim($d['label'] . ' ' . $d['version']), array_filter($new, fn($d) => $d['buttonText'] !== 'Play'))) . ')';
+                    $names = array_map(fn($d) => trim($d['label'] . ' ' . $d['version']), array_filter($new, fn($d) => $d['buttonText'] !== 'Play')) ?: array_map(fn($d) => trim('Play link ' . $d['version']), $new);
+                    $done[] = '#' . $it['id'] . ' ' . $it['title'] . ' (' . implode(', ', $names) . ')';
                 }
                 if (!$done) throw new RuntimeException('Nothing to add anymore (the sheet or the site changed since?).');
                 $data['games'] = $games;
@@ -377,6 +434,7 @@ if ($dir !== '' && !$errors) {
             'missing-sheet' => sheet_compare_missing_sheet($games, $export),
             'descriptions' => sheet_different_descriptions($export),
             'fix' => sheet_compare_problems($games, $export),
+            'versioninfo' => sheet_compare_version_info($games, $export),
         };
         // one game only (from the game editor: "Add versions from the sheet"), or a name / id
         $only = trim((string)($_GET['game'] ?? ''));
@@ -426,7 +484,8 @@ if ($errors) { echo '<div class="flash flash--error">'; foreach ($errors as $e) 
   <table class="sync-menu">
     <tr><th>Compare</th><td class="row"><form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="rows"><button<?= $dir === 'rows' ? ' class="primary"' : '' ?>>Compare all rows</button></form></td>
       <td class="muted">Every row (build) of “source” next to the site: per difference, choose what goes where, or type your own value.</td></tr>
-    <tr><th>Sheet → site</th><td class="row"><form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="missing"><button<?= $dir === 'missing' ? ' class="primary"' : '' ?>>Games only in the sheet</button></form> <form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="versions"><button<?= $dir === 'versions' ? ' class="primary"' : '' ?>>Missing versions</button></form></td>
+    <tr><th>Sheet → site</th><td class="row"><form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="missing"><button<?= $dir === 'missing' ? ' class="primary"' : '' ?>>Games only in the sheet</button></form> <form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="versions"><button<?= $dir === 'versions' ? ' class="primary"' : '' ?>>Missing versions</button></form> <form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="versioninfo"><button<?= $dir === 'versioninfo' ? ' class="primary"' : '' ?>>Version info</button></form>
+      <form method="post" data-busy="Filling in from the sheet… (can take a minute)"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="fill-empty"><button data-confirm="Fill in everything that's empty on the site (games and their versions) with what the sheet has? Nothing the site already has is changed." title="Only empty fields: makers, descriptions, tags, characters, engine, playtime, release date, link, and per version status, date, age, makers and all other sheet info. This also happens by itself for a game when its rows are edited in the sheet.">Fill in empty info (all games)</button></form></td>
       <td class="muted">Games and builds the sheet has and the site not (yet).</td></tr>
     <tr><th>Site → sheet</th><td class="row"><form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="missing-sheet"><button<?= $dir === 'missing-sheet' ? ' class="primary"' : '' ?>>Games only on the site</button></form> <form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="versions-sheet"><button<?= $dir === 'versions-sheet' ? ' class="primary"' : '' ?>>Missing versions in the sheet</button></form></td>
       <td class="muted">Games and versions the site has and the sheet not (added while the sheet wasn't linked, or after a problem): sync them again, chosen per version.</td></tr>
@@ -437,23 +496,38 @@ if ($errors) { echo '<div class="flash flash--error">'; foreach ($errors as $e) 
 <?php endif ?>
 
 <?php if ($items !== null && $dir === 'rows'):
-    $perPage = 25;
+    $perPage = $rowPer ? 1 : 25;
     $pages = max(1, (int)ceil(count($items) / $perPage));
     $rowPage = min($rowPage, $pages);
     $shown = array_slice($items, ($rowPage - 1) * $perPage, $perPage);
     $nDiff = array_sum(array_map(fn($it) => count($it['diffs']), $items));
-    $here = 'sheet.php?' . http_build_query(array_filter(['compare' => 'rows', 'cols' => $rowKeys, 'empty' => $rowEmpty ? 1 : null, 'newest' => $rowNewest ? 1 : null, 'q' => $rowQ, 'page' => $rowPage > 1 ? $rowPage : null])); ?>
+    $here = 'sheet.php?' . http_build_query(array_filter(['compare' => 'rows', 'cols' => $rowKeys, 'empty' => $rowEmpty ? 1 : null, 'newest' => $rowNewest ? 1 : null, 'per' => $rowPer ? 1 : null, 'q' => $rowQ, 'page' => $rowPage > 1 ? $rowPage : null]));
+    $pageUrl = fn(int $p) => 'sheet.php?' . http_build_query(array_filter(['compare' => 'rows', 'cols' => $rowKeys, 'empty' => $rowEmpty ? 1 : null, 'newest' => $rowNewest ? 1 : null, 'per' => $rowPer ? 1 : null, 'q' => $rowQ, 'page' => $p > 1 ? $p : null])); ?>
   <form method="get" class="stack rows-filter">
     <input type="hidden" name="compare" value="rows">
     <div class="chips"><?php foreach (SHEET_ROW_KEYS as $k => $name): ?><label class="check"><input type="checkbox" name="cols[]" value="<?= h($k) ?>"<?= in_array($k, $rowKeys, true) ? ' checked' : '' ?>> <?= h($name) ?></label> <?php endforeach ?></div>
     <div class="row"><label class="check"><input type="checkbox" name="newest" value="1"<?= $rowNewest ? ' checked' : '' ?>> Only the newest version of each game</label>
       <label class="check"><input type="checkbox" name="empty" value="1"<?= $rowEmpty ? ' checked' : '' ?>> Also cells that are empty in the sheet</label>
+      <label class="check"><input type="checkbox" name="per" value="1"<?= $rowPer ? ' checked' : '' ?>> One game at a time</label>
       <input type="search" name="q" value="<?= h($rowQ) ?>" placeholder="Name or id"> <button>Show</button></div>
   </form>
-  <h3><?= $nDiff ? number_format($nDiff) . ' differences in ' . count($items) . ' games' : 'No differences' ?></h3>
+<?php if (preg_match('/^\d+$/', $rowQ) && ($qGame = find_game($rowQ))): ?>
+  <p><a href="games.php?id=<?= h(urlencode($rowQ)) ?>">← Back to #<?= h($rowQ) ?> <?= h((string)$qGame['title']) ?> in the editor</a></p>
+<?php endif ?>
+  <h3><?= $nDiff ? number_format($nDiff) . ' differences in ' . count($items) . ' games' : 'No differences' . ($rowQ !== '' ? ' for “' . h($rowQ) . '”' : '') ?></h3>
 <?php if ($shown): ?>
   <form method="post" class="stack">
     <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="apply-rows"><input type="hidden" name="back" value="<?= h($here) ?>">
+<?php if ($rowPer && $pages > 1): ?>
+    <div class="row rows-per">
+      <?php if ($rowPage > 1): ?><a class="button small" href="<?= h($pageUrl($rowPage - 1)) ?>">← Previous game</a><?php endif ?>
+      <select data-go aria-label="Go to a game">
+<?php foreach ($items as $i => $it): ?>        <option value="<?= h($pageUrl($i + 1)) ?>"<?= $i + 1 === $rowPage ? ' selected' : '' ?>><?= $i + 1 ?>/<?= count($items) ?> · #<?= h($it['id']) ?> <?= h($it['title']) ?> (<?= count($it['diffs']) ?>)</option>
+<?php endforeach ?>
+      </select>
+      <?php if ($rowPage < $pages): ?><a class="button small" href="<?= h($pageUrl($rowPage + 1)) ?>">Next game →</a><?php endif ?>
+    </div>
+<?php endif ?>
     <div class="row sync-top"><button class="primary" data-confirm="Save the changed boxes (site and sheet)?">Save the changed boxes</button></div>
 <?php foreach ($shown as $it): ?>
     <div class="sync-item">
@@ -470,8 +544,10 @@ if ($errors) { echo '<div class="flash flash--error">'; foreach ($errors as $e) 
       </table>
     </div>
 <?php endforeach ?>
-<?php if ($pages > 1): ?>
-    <p class="pager"><?php for ($p = 1; $p <= $pages; $p++): ?><a href="<?= h('sheet.php?' . http_build_query(array_filter(['compare' => 'rows', 'cols' => $rowKeys, 'empty' => $rowEmpty ? 1 : null, 'newest' => $rowNewest ? 1 : null, 'q' => $rowQ, 'page' => $p]))) ?>" class="<?= $p === $rowPage ? 'on' : '' ?>"><?= $p ?></a> <?php endfor ?></p>
+<?php if ($pages > 1 && $rowPer): ?>
+    <p class="pager"><?php if ($rowPage > 1): ?><a href="<?= h($pageUrl($rowPage - 1)) ?>">← Previous game</a> <?php endif ?><span class="muted">game <?= $rowPage ?> of <?= $pages ?></span><?php if ($rowPage < $pages): ?> <a href="<?= h($pageUrl($rowPage + 1)) ?>">Next game →</a><?php endif ?></p>
+<?php elseif ($pages > 1): ?>
+    <p class="pager"><?php for ($p = 1; $p <= $pages; $p++): ?><a href="<?= h($pageUrl($p)) ?>" class="<?= $p === $rowPage ? 'on' : '' ?>"><?= $p ?></a> <?php endfor ?></p>
 <?php endif ?>
     <div class="row"><button class="primary" data-confirm="Save the changed boxes (site and sheet)?">Save the changed boxes</button> <span class="muted" data-changed-count></span></div>
     <p class="muted">Change a box (or press → / ← to copy one side to the other) and save: a changed sheet box is written to that cell, a changed site box to the site. Unchanged boxes are left alone. The site: a backup and “Roll back” under Recent changes in Admin → Games. The sheet: a cell is only written when it still holds what is shown here (and File → Version history if you need to go back).</p>
@@ -579,6 +655,37 @@ if ($errors) { echo '<div class="flash flash--error">'; foreach ($errors as $e) 
   </div>
 <?php endforeach ?>
 <?php endif ?>
+<?php elseif ($items !== null && $dir === 'versioninfo'):
+    $per = 25;
+    $pages = max(1, (int)ceil(count($items) / $per));
+    $page = min($pages, max(1, (int)($_GET['page'] ?? 1)));
+    $shown = array_slice($items, ($page - 1) * $per, $per); ?>
+  <h3>Version info from the sheet: <?= $items ? count($items) . ' games' : 'nothing to take over' ?></h3>
+  <p class="muted">Per version (an archive build by its build id, a download elsewhere by its “source link”): what its row in “source” has that the site doesn't have yet, or has otherwise (status, release date, age, creators, type, engine, languages… everything of the row). An empty cell in the sheet changes nothing. Nothing is ticked: tick what you want, or “all on this page”. The site's own version info (Admin → Games → a download → “All sheet info”) is shown on the game page.</p>
+  <form method="get" class="row"><input type="hidden" name="compare" value="versioninfo"><input name="find" value="<?= h($find ?? '') ?>" placeholder="Name or #id"><button>Find</button><?php if (($find ?? '') !== ''): ?> <a href="sheet.php?compare=versioninfo">show all</a><?php endif ?></form>
+<?php if ($shown): ?>
+  <form method="post" class="stack">
+    <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="apply-version-info"><input type="hidden" name="page" value="<?= $page ?>">
+    <div class="row sync-top"><label class="check"><input type="checkbox" data-check-all> all on this page</label> <button class="primary" data-confirm="Put the ticked values of the sheet into these versions on the site?">Take the ticked values from the sheet</button></div>
+<?php foreach ($shown as $it): ?>
+    <div class="sync-item">
+      <label class="check sync-item__head"><input type="checkbox" name="ids[]" value="<?= h($it['id']) ?>" data-game="<?= h($it['id']) ?>">
+        <strong>#<?= h($it['id']) ?> <?= h($it['title']) ?></strong> <span class="tag tag--open"><?= h($it['note']) ?></span>
+        <?php if ($it['rows'] !== ''): ?><span class="muted">sheet <?= h($it['rows']) ?></span><?php endif ?></label>
+      <table class="diff sync-item__table">
+        <tr><th>Version · field</th><th>On the site now</th><th>In the sheet</th></tr>
+<?php foreach ($it['lines'] as $l): ?>        <tr><td><label class="check"><input type="checkbox" name="vi[<?= h($it['id']) ?>][]" value="<?= h($l[5] . '|' . $l[4]) ?>" data-field-of="<?= h($it['id']) ?>"> <strong><?= h($l[0]) ?></strong> · <?= h($l[1]) ?></label></td>
+          <td class="body old"><?= h($l[2] !== '' ? $l[2] : '—') ?></td><td class="body new"><?= nl2br(h($l[3])) ?></td></tr>
+<?php endforeach ?>
+      </table>
+    </div>
+<?php endforeach ?>
+    <div class="row"><button class="primary" data-confirm="Put the ticked values of the sheet into these versions on the site?">Take the ticked values from the sheet</button></div>
+  </form>
+<?php if ($pages > 1): ?>
+  <p class="pager"><?php for ($p = 1; $p <= $pages; $p++): ?><a href="sheet.php?<?= h(http_build_query(array_filter(['compare' => 'versioninfo', 'find' => $find ?? '', 'page' => $p > 1 ? $p : null]))) ?>" class="<?= $p === $page ? 'on' : '' ?>"><?= $p ?></a> <?php endfor ?></p>
+<?php endif ?>
+<?php endif ?>
 <?php elseif ($items !== null && $dir === 'descriptions'): ?>
   <h3>Different descriptions: <?= count($items) ? count($items) . ' games' : 'none' ?></h3>
 <?php foreach ($items as $it): ?>
@@ -637,7 +744,11 @@ if ($errors) { echo '<div class="flash flash--error">'; foreach ($errors as $e) 
       </table>
 <?php elseif ($it['kind'] === 'versions'): ?>
       <table class="diff sync-item__table">
-<?php foreach ($it['new'] as $d): if ($d['buttonText'] === 'Play') continue; ?>        <tr><td><label class="check"><input type="checkbox" name="v[<?= h($it['id']) ?>][]" value="<?= h($d['url']) ?>" data-field-of="<?= h($it['id']) ?>"<?= $preTick ? ' checked' : '' ?>> <strong><?= h(trim($d['label'] . ' ' . $d['version']) ?: 'Download') ?></strong></label></td><td class="body new"><?= h($d['url']) ?></td></tr>
+<?php $dlUrls = array_map(fn($d) => (string)$d['url'], array_filter($it['new'], fn($d) => $d['buttonText'] !== 'Play'));
+      foreach ($it['new'] as $d):
+        // a "Play" link goes with its download; shown by itself only when the site has that download already
+        $isPlay = $d['buttonText'] === 'Play';
+        if ($isPlay && preg_match('#g\?id=(\d+)$#', (string)$d['url'], $pm) && in_array('https://games.mare.by/' . $pm[1], $dlUrls, true)) continue; ?>        <tr><td><label class="check"><input type="checkbox" name="v[<?= h($it['id']) ?>][]" value="<?= h($d['url']) ?>" data-field-of="<?= h($it['id']) ?>"<?= $preTick ? ' checked' : '' ?>> <strong><?= $isPlay ? 'Play link' . ($d['version'] !== '' ? ' ' . h($d['version']) : '') : h(trim($d['label'] . ' ' . $d['version']) ?: 'Download') ?></strong></label></td><td class="body new"><?= h($d['url']) ?></td></tr>
 <?php endforeach ?>
       </table>
 <?php elseif (in_array($it['kind'], ['add', 'builds', 'versions'], true) && $isNew): ?>
@@ -665,5 +776,5 @@ if ($errors) { echo '<div class="flash flash--error">'; foreach ($errors as $e) 
 <?php endif ?>
 </main>
 <script src="admin.js?v=32"></script>
-<script src="sheet.js?v=1"></script>
+<script src="sheet.js?v=2"></script>
 </body></html>

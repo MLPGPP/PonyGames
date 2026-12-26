@@ -54,7 +54,7 @@ try {
             if ($size <= 0) out(['error' => 'That file is empty.'], 400);
             if ($size > submit_build_max_bytes()) out(['error' => 'That file is too big (at most ' . round(submit_build_max_bytes() / 1073741824, 1) . ' GB). Share a download link instead.'], 400);
             if (count(array_filter($uploads, fn($u) => empty($u['sent']))) >= SUBMIT_BUILD_MAX_FILES) out(['error' => 'At most ' . SUBMIT_BUILD_MAX_FILES . ' files per submission.'], 400);
-            if (!rate_ok('submit-build', 20, 86400)) out(['error' => 'That are a lot of files today. Please try again tomorrow, or share a download link.'], 429);
+            if (!rate_ok('submit-build', 20, 86400)) out(['error' => 'That is a lot of files for one day. Please try again tomorrow, or share a download link.'], 429);
             $token = bin2hex(random_bytes(16));
             try { fb_make_folder(submit_pending_path()); } catch (Throwable $e) { /* there already */ }
             fb_make_folder(submit_pending_path() . '/' . $token);

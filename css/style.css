@@ -3065,6 +3065,13 @@ body.gf-locked {
   color: var(--color-text-muted);
 }
 
+.download-row__size {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  align-self: center;
+}
+
 /* downloads per platform: the versions as buttons, the chosen one's download buttons below */
 .dl-platform {
   display: flex;
@@ -4760,3 +4767,96 @@ body.gf-locked {
 /* a long list of makers on a card: at most 2 lines (else the whole row of cards gets that tall);
    the full list is in the pop-up on hover and on the game page */
 .card__body .card__author { line-height: 1.35; max-height: 2.7em; overflow: hidden; overflow-wrap: anywhere; }
+
+/* everything else the archive's sheet has about a version (game page, inc/version_fields.php) */
+.dl-version-more { margin: .2rem 0 .5rem; font-size: .82rem; }
+.dl-version-more > summary { cursor: pointer; color: var(--color-text-muted); }
+.dl-version-more dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .8rem; margin: .4rem 0 0; }
+.dl-version-more dt { color: var(--color-text-muted); }
+.dl-version-more dd { margin: 0; overflow-wrap: anywhere; }
+
+/* "About this version" of a sent file (submit form) */
+.build-row__more { grid-column: 1 / -1; }
+
+/* link rows per platform, draggable by ⠿ (js/row-groups.js) */
+.rowgroup { display: grid; gap: 0.5rem; margin: 0 0 0.9rem; padding: 0.6rem; border: 1px dashed var(--color-border); border-radius: var(--radius-sm); }
+.rowgroup__head { font-weight: 700; }
+.has-rowdrag { position: relative; padding-left: 2rem; }
+.rowdrag { position: absolute; left: 0.3rem; top: 0.6rem; width: 1.4rem; padding: 0.2rem 0; border: 0; background: none; cursor: grab; font-size: 1.15rem; line-height: 1; color: inherit; opacity: 0.6; touch-action: none; }
+.rowdrag:hover { opacity: 1; }
+.is-dragging { opacity: 0.45; outline: 2px dashed currentColor; }
+
+.link-order { display: grid; gap: 0.3rem; max-width: 420px; margin: 0 0 0.9rem; }
+
+/* uploads inside the Links card; archived builds show no address */
+.submit-card__part { margin-top: 1.4rem; padding-top: 1.1rem; border-top: 1px solid var(--color-border); }
+.submit-card__subtitle { margin: 0 0 0.4rem; font-size: 1.05rem; }
+.link-row__archived { align-self: center; font-size: 0.92rem; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.link-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.link-actions .build-rows__add { margin: 0; }
+
+.link-rec { display: flex; align-items: center; gap: 0.45rem; font-weight: 600; cursor: pointer; }
+.link-rec input[type=checkbox] { width: auto; }
+
+/* "Add a link" or "Upload a file": one joined button */
+.link-actions { flex-direction: column; align-items: flex-start; gap: 0.4rem; }
+.link-actions__label { font-weight: 600; font-size: 0.95rem; }
+.link-choice { display: inline-flex; align-items: stretch; border: 1px solid var(--color-border); border-radius: 999px; overflow: hidden; }
+.link-choice .btn { border: 0; border-radius: 0; margin: 0; }
+.link-choice__or { display: flex; align-items: center; padding: 0 0.6rem; font-size: 0.85rem; opacity: 0.7; border-left: 1px solid var(--color-border); border-right: 1px solid var(--color-border); }
+
+/* a row of "Downloads & links": a link, or ⬆ Upload of the file itself */
+.link-row__url { display: flex; gap: 0.4rem; align-items: center; min-width: 0; }
+.link-row__url > label:not([hidden]) { flex: 1; min-width: 0; }
+.link-row__upload { white-space: nowrap; padding: 0.45rem 0.7rem; margin: 0; cursor: pointer; }
+.link-row__filename { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.link-row__status { grid-column: 1 / -1; }
+.link-row--file.is-done { border-left: 3px solid #4caf50; }
+.link-row--file.is-error .link-row__status { color: var(--color-brand-red); }
+.link-row[data-kind="page"] .link-row__upload, .link-row[data-kind="support"] .link-row__upload, .link-row[data-kind="social"] .link-row__upload { display: none; }
+
+/* ⬆ File lines up with the boxes beside it (their 0.4rem top margin and height) */
+.link-row__url { align-items: flex-start; }
+.link-row .link-row__upload { box-sizing: border-box; display: inline-flex; align-items: center; height: 2.875rem; margin: 0.4rem 0 0; padding: 0 0.8rem; border-radius: 6px; }
+.link-row__filename { align-self: center; margin-top: 0.4rem; }
+.link-row .link-row__upload.is-off { opacity: 0.35; cursor: not-allowed; }
+
+.link-row__archived { display: flex; align-items: baseline; gap: 0.4rem; min-width: 0; }
+.link-row__archived-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-row__archived-size { flex: none; opacity: 0.75; white-space: nowrap; }
+.field-hint--nowrap { white-space: nowrap; }
+
+/* platform icons beside a platform's name (game page and popup) */
+.dl-platform__name { display: inline-flex; align-items: center; gap: 0.4rem; }
+
+/* platform icons (Font Awesome Free, CC BY 4.0): the picture as a mask, in the text's colour */
+.platform-icon { flex: none; display: inline-block; width: 1.1em; height: 1.1em; background: currentColor; opacity: 0.9; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+.platform-icon--windows { --icon: url(/assets/platforms/windows.svg); }
+.platform-icon--linux { --icon: url(/assets/platforms/linux.svg); }
+.platform-icon--apple { --icon: url(/assets/platforms/apple.svg); }
+.platform-icon--android { --icon: url(/assets/platforms/android.svg); }
+.platform-icon--playstation { --icon: url(/assets/platforms/playstation.svg); }
+.platform-icon--xbox { --icon: url(/assets/platforms/xbox.svg); }
+.platform-icon--globe { --icon: url(/assets/platforms/globe.svg); }
+.platform-icon--bolt { --icon: url(/assets/platforms/bolt.svg); }
+.platform-icon--code { --icon: url(/assets/platforms/code.svg); }
+.platform-icon--vr-cardboard { --icon: url(/assets/platforms/vr-cardboard.svg); }
+.platform-icon--cube { --icon: url(/assets/platforms/cube.svg); }
+.platform-icon--gamepad { --icon: url(/assets/platforms/gamepad.svg); }
+.platform-icon--download { --icon: url(/assets/platforms/download.svg); }
+
+/* 32-bit / 64-bit beside a download */
+.download-row__arch { font-size: 0.7rem; font-weight: 700; padding: 0.05rem 0.4rem; border: 1px solid var(--color-border); border-radius: 999px; color: var(--color-text-muted); white-space: nowrap; }
+.download-row__btn-arch { font-size: 0.75em; font-weight: 700; opacity: 0.85; padding-left: 0.15rem; }
+/* a mod version's description in "About this download" (submit form): the whole width */
+.link-row__more-fields .link-row__wide { grid-column: 1 / -1; }
+/* a mod download's platforms with their icons (mod.php) */
+.download-row__os .platform-icon { margin-right: .2rem; vertical-align: -0.12em; }
+/* mod page: files without a version, shown with every version of a platform */
+.dl-also { margin: .6rem 0 .2rem; font-size: .82rem; font-weight: 600; color: var(--color-text-muted); }
+/* mod page: in a platform block each file says what it is (mod file, launcher…) beside its button */
+.dl-platform--mod .download-row { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: .3rem; margin: .35rem 0; text-align: left; }
+.dl-platform--mod .download-row__info { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-start; gap: .1rem .5rem; min-width: 0; text-align: left; }
+.dl-platform--mod .download-row__btns { justify-content: flex-start; }
+.dl-platform--mod .download-row__label { font-weight: 600; }
