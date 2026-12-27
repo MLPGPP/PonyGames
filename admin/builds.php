@@ -133,62 +133,81 @@ try {
         case 'status':
             // a piece whose answer didn't come back (Cloudflare stops waiting after 100 s): did it arrive?
             $token = (string)($in['token'] ?? '');
+            $p = json_decode((string)@file_get_contents(upload_progress_file($token)), true) ?: [];
+            if (isset($p['finished'])) out(['done' => 0, 'finished' => $p['finished'], 'error' => null]); // 'finish' is done: its answer
             if (!isset($_SESSION['build_uploads'][$token])) out(['error' => 'This upload is unknown or too old.'], 400);
             session_write_close();
-            $p = json_decode((string)@file_get_contents(upload_progress_file($token)), true) ?: [];
             out(['done' => (int)($p['done'] ?? 0), 'busy' => $p['busy'] ?? null, 'error' => null, 'failed' => $p['error'] ?? null]);
 
         case 'finish':
             $token = (string)($in['token'] ?? '');
             $up = $_SESSION['build_uploads'][$token] ?? null;
+            // The MD5 of a big file can take longer than nginx and Cloudflare wait (504): the work goes on here
+            // and its answer is kept with the upload's progress, where the page asks for it ('status').
+            $progress = upload_progress_file($token);
+            $p = json_decode((string)@file_get_contents($progress), true) ?: [];
+            if (isset($p['finished'])) out((array)$p['finished']['data'], (int)$p['finished']['code']); // asked again: the answer
             if (!$up) out(['error' => 'This upload is unknown or too old.'], 400);
+            session_write_close(); // other admin pages don't wait for this
+            ignore_user_abort(true);
             @set_time_limit(900);
-            $dir = fb_builds_path() . '/' . $up['build'];
-            $tmp = $dir . '/' . ($up['tmp'] ?? $up['name']);
-            $md5 = fb_md5($tmp);
-            // did it arrive whole? the MD5 the browser worked out of the file on the uploader's computer
-            // (FileBrowser's sizes are rounded to disk blocks, so the MD5 is the check)
-            $theirs = strtoupper(trim((string)($in['md5'] ?? '')));
-            $broken = [];
-            if ($theirs !== '' && $theirs !== $md5) $broken[] = 'MD5 on the server ' . $md5 . ', on your computer ' . $theirs;
-            if ($broken) {
-                // broken on the way: throw it away (a replaced build keeps its old file)
-                if (empty($up['replace']) && !array_diff(fb_files($dir), [$up['tmp'] ?? $up['name'], $up['name']])) fb_delete($dir); else fb_delete($tmp);
+            @file_put_contents($progress, json_encode(['finishing' => time(), 'at' => time()] + $p), LOCK_EX);
+            $finishOut = function (array $data, int $code = 200) use ($token, $progress): never {
+                @session_start(); // the upload is done with: forget its token
                 unset($_SESSION['build_uploads'][$token]);
-                out(['error' => 'The upload arrived broken (' . implode(', ', $broken) . '), so it was thrown away'
-                    . (empty($up['replace']) ? '' : ' and build ' . $up['build'] . ' keeps its old file') . '. Please upload it again.'], 422);
-            }
-            if (!empty($up['replace'])) {
-                // the new file is checked: the build's old file(s) go, and the new one gets its name
-                foreach (fb_files($dir) as $f) {
-                    if ($f !== ($up['tmp'] ?? $up['name'])) fb_delete($dir . '/' . $f);
+                session_write_close();
+                @file_put_contents($progress, json_encode(['finished' => ['data' => $data, 'code' => $code], 'at' => time()]), LOCK_EX);
+                out($data, $code);
+            };
+            try {
+                $dir = fb_builds_path() . '/' . $up['build'];
+                $tmp = $dir . '/' . ($up['tmp'] ?? $up['name']);
+                $md5 = fb_md5($tmp);
+                // did it arrive whole? the MD5 the browser worked out of the file on the uploader's computer
+                // (FileBrowser's sizes are rounded to disk blocks, so the MD5 is the check)
+                $theirs = strtoupper(trim((string)($in['md5'] ?? '')));
+                $broken = [];
+                if ($theirs !== '' && $theirs !== $md5) $broken[] = 'MD5 on the server ' . $md5 . ', on your computer ' . $theirs;
+                if ($broken) {
+                    // broken on the way: throw it away (a replaced build keeps its old file)
+                    if (empty($up['replace']) && !array_diff(fb_files($dir), [$up['tmp'] ?? $up['name'], $up['name']])) fb_delete($dir); else fb_delete($tmp);
+                    $finishOut(['error' => 'The upload arrived broken (' . implode(', ', $broken) . '), so it was thrown away'
+                        . (empty($up['replace']) ? '' : ' and build ' . $up['build'] . ' keeps its old file') . '. Please upload it again.'], 422);
                 }
-                if (($up['tmp'] ?? $up['name']) !== $up['name']) fb_move($tmp, $dir . '/' . $up['name']);
-            }
-            fb_write_hash($up['build'], $md5);
-            if (!$mods) archive_files_mark_hash([(string)$up['build'] => $md5]);
-            // a Flash game: also <Flash folder>/<id>/game.swf for flash.mare.by
-            $flash = null;
-            $flashNote = '';
-            if (!$mods && fb_is_swf($up['name'])) {
-                if (fb_flash_enabled()) {
-                    fb_flash_copy((int)$up['build'], $up['name']);
-                    archive_flash_mark((string)$up['build']);
-                    $flash = 'https://flash.mare.by/g?id=' . $up['build'];
-                } else {
-                    $flashNote = 'This is a .swf, but the FileBrowser user has no Flash folder (a source called "f" or "flash", or FILEBROWSER_FLASH_SOURCE in .env): copy it there as ' . $up['build'] . '/game.swf yourself.';
+                if (!empty($up['replace'])) {
+                    // the new file is checked: the build's old file(s) go, and the new one gets its name
+                    foreach (fb_files($dir) as $f) {
+                        if ($f !== ($up['tmp'] ?? $up['name'])) fb_delete($dir . '/' . $f);
+                    }
+                    if (($up['tmp'] ?? $up['name']) !== $up['name']) fb_move($tmp, $dir . '/' . $up['name']);
                 }
+                fb_write_hash($up['build'], $md5);
+                if (!$mods) archive_files_mark_hash([(string)$up['build'] => $md5]);
+                // a Flash game: also <Flash folder>/<id>/game.swf for flash.mare.by
+                $flash = null;
+                $flashNote = '';
+                if (!$mods && fb_is_swf($up['name'])) {
+                    if (fb_flash_enabled()) {
+                        fb_flash_copy((int)$up['build'], $up['name']);
+                        archive_flash_mark((string)$up['build']);
+                        $flash = 'https://flash.mare.by/g?id=' . $up['build'];
+                    } else {
+                        $flashNote = 'This is a .swf, but the FileBrowser user has no Flash folder (a source called "f" or "flash", or FILEBROWSER_FLASH_SOURCE in .env): copy it there as ' . $up['build'] . '/game.swf yourself.';
+                    }
+                }
+                discord_send('submissions', [
+                    'title' => ($mods ? 'Mod build' : 'Build') . (!empty($up['replace']) ? ' replaced: #' : ' uploaded: #') . $up['build'],
+                    'url' => $buildUrl($up['build']),
+                    'description' => $whose((string)$up['game']) . ' · ' . $up['name'] . ' (' . round($up['size'] / 1048576, 1) . ' MB)',
+                    'color' => DISCORD_COLORS['new'],
+                    'fields' => array_merge([['By', admin_who(), true], ['MD5', $md5, true]], $flash ? [['Flash', $flash, false]] : []),
+                ]);
+                $finishOut(['build' => $up['build'], 'md5' => $md5, 'url' => $buildUrl($up['build']), 'file' => $up['name'], 'replaced' => !empty($up['replace']),
+                    'flash' => $flash, 'flashNote' => $flashNote]);
+            } catch (Throwable $e) {
+                error_log('builds finish: ' . $e->getMessage());
+                $finishOut(['error' => $e->getMessage()], 502);
             }
-            unset($_SESSION['build_uploads'][$token]);
-            discord_send('submissions', [
-                'title' => ($mods ? 'Mod build' : 'Build') . (!empty($up['replace']) ? ' replaced: #' : ' uploaded: #') . $up['build'],
-                'url' => $buildUrl($up['build']),
-                'description' => $whose((string)$up['game']) . ' · ' . $up['name'] . ' (' . round($up['size'] / 1048576, 1) . ' MB)',
-                'color' => DISCORD_COLORS['new'],
-                'fields' => array_merge([['By', admin_who(), true], ['MD5', $md5, true]], $flash ? [['Flash', $flash, false]] : []),
-            ]);
-            out(['build' => $up['build'], 'md5' => $md5, 'url' => $buildUrl($up['build']), 'file' => $up['name'], 'replaced' => !empty($up['replace']),
-                'flash' => $flash, 'flashNote' => $flashNote]);
 
         case 'abort':
             $token = (string)($in['token'] ?? '');

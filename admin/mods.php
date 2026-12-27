@@ -526,7 +526,7 @@ if (isset($_GET['game'])):
   <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=39"></script>
+<script src="admin.js?v=40"></script>
 <script src="/js/row-groups.js?v=2"></script>
 <script src="/js/multi-list.js?v=2"></script>
 <script src="/js/shot-editor.js?v=1"></script>

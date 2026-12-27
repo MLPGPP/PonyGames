@@ -132,7 +132,25 @@
         set(`Uploading: ${mb(offset)} of ${mb(file.size)} (${Math.floor((offset / file.size) * 100)}%)${left > 90 ? ` · about ${Math.round(left / 60)} min left` : left > 5 ? ` · about ${left} s left` : ""}`);
       }
       set("Checking that the file arrived whole…");
-      const fin = await call("finish", { token, md5: md5.hex() });
+      let fin = null;
+      try {
+        fin = await call("finish", { token, md5: md5.hex() });
+      } catch (err) {
+        if (!/didn't reach the site/.test(err.message)) throw err;
+        // checking a big file can take longer than the line waits: the server goes on, ask it for the answer
+        for (let w = 0; w < 360 && !fin; w++) {
+          if (row.cancelled) throw new Error("cancelled");
+          await new Promise((r) => setTimeout(r, 5000));
+          set("Still checking that the file arrived whole…");
+          let st = null;
+          try { st = await call("status", { token }); } catch { /* ask again */ }
+          if (st && st.finished) {
+            if (st.finished.code >= 400) throw new Error(st.finished.data.error || "The check failed.");
+            fin = st.finished.data;
+          }
+        }
+        if (!fin) throw err;
+      }
       row.querySelector(tokenSel).value = fin.token;
       set(`✓ Uploaded (${mb(fin.size)}). It gets its archive number when a moderator accepts the submission.`);
       row.classList.add("is-done");

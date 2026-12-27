@@ -731,5 +731,5 @@ admin_nav('archive');
 <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=38"></script>
+<script src="admin.js?v=40"></script>
 </body></html>

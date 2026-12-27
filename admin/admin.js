@@ -260,7 +260,26 @@ async function readAnswer(res) {
       }
       const mine = md5.hex();
       set(`Build ${start.build}: checking that the file arrived whole (MD5)…`);
-      const fin = await call("finish", { token, md5: mine, size: file.size });
+      let fin = null;
+      try {
+        fin = await call("finish", { token, md5: mine, size: file.size });
+      } catch (err) {
+        if (!/didn't reach the site/.test(err.message)) throw err;
+        // working out the MD5 of a big file can take longer than nginx/Cloudflare wait: the server goes on, ask it for the answer
+        const waitFrom = performance.now();
+        while (!fin) {
+          if (cancelled) throw new Error("cancelled");
+          if (performance.now() - waitFrom > 30 * 60 * 1000) throw err;
+          await new Promise((r) => setTimeout(r, 5000));
+          set(`Build ${start.build}: the file server is still checking the MD5 of ${mb(file.size)} (${Math.round((performance.now() - waitFrom) / 1000) + 60} s so far)…`);
+          let st = null;
+          try { st = await call("status", { token }); } catch { /* ask again */ }
+          if (st?.finished) {
+            if (st.finished.code >= 400) { token = null; throw new Error(st.finished.data.error || "The check failed."); } // nothing to take back: the server already did
+            fin = st.finished.data;
+          }
+        }
+      }
       token = null;
       row.querySelector('[name="dl_build[]"]').value = fin.build;
       row.querySelector('[name="dl_url[]"]').value = collection === "mods" ? fin.url : ""; // a game's link is made from its build id

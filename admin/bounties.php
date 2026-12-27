@@ -430,5 +430,5 @@ if ($editing):
   <p class="muted note-git">Changes go live on the bounty board right away (with a backup of the old file). Download <a href="?download">bounties.json</a></p>
 <?php endif ?>
 </main>
-<script src="admin.js?v=3"></script>
+<script src="admin.js?v=40"></script>
 </body></html>

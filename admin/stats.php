@@ -476,6 +476,6 @@ admin_nav('stats');
   </section>
 </main>
 <div class="chart-tip" id="chart-tip" hidden></div>
-<script src="admin.js?v=3"></script>
+<script src="admin.js?v=40"></script>
 <script src="stats.js?v=4"></script>
 </body></html>

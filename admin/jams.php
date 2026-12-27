@@ -233,6 +233,6 @@ render_recent_changes('jams', $csrf, 'Recent changes to the history');
   </form>
   <p class="muted note-git">Changes go live right away (with a backup of the old file). Download <a href="?download=jams">jams.json</a> and <a href="?download=jam-config">jam-config.json</a> </p>
 </main>
-<script src="admin.js?v=3"></script>
+<script src="admin.js?v=40"></script>
 <script src="jams.js?v=1"></script>
 </body></html>

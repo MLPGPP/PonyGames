@@ -775,6 +775,6 @@ if ($errors) { echo '<div class="flash flash--error">'; foreach ($errors as $e) 
 <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=32"></script>
+<script src="admin.js?v=40"></script>
 <script src="sheet.js?v=2"></script>
 </body></html>
