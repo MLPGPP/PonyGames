@@ -2,7 +2,8 @@
     "allLicenses": [
         "CC-BY-SA 4.0",
         "CC-BY-NC-SA 3.0",
-        "GPL 3.0"
+        "GPL 3.0",
+        "CC0 1.0"
     ],
     "allTags": [
         "2D",
@@ -72,7 +73,8 @@
         "Cantorlot",
         "InfinityDash",
         "Deathpony",
-        "Klopp"
+        "Klopp",
+        "SoapExecutioner"
     ],
     "allAssetPacks": {
         "MARECON ASSET JAM": {
@@ -1007,8 +1009,10 @@
                 "Juice, empty and filled bucket"
             ],
             "downloads": [],
-            "previews": [],
-            "thumbnail": "/assets/gamarenopic1.jpg"
+            "previews": [
+                "/asset_previews/39/0.png"
+            ],
+            "thumbnail": "/asset_previews/39/0.png"
         },
         {
             "id": 40,
@@ -1029,8 +1033,10 @@
                 "Juice, empty and filled bucket"
             ],
             "downloads": [],
-            "previews": [],
-            "thumbnail": "/assets/gamarenopic2.jpg"
+            "previews": [
+                "/asset_previews/40/0.png"
+            ],
+            "thumbnail": "/asset_previews/40/0.png"
         },
         {
             "id": 41,
@@ -1051,8 +1057,10 @@
                 "Juice, empty and filled bucket"
             ],
             "downloads": [],
-            "previews": [],
-            "thumbnail": "/assets/gamarenopic3.jpg"
+            "previews": [
+                "/asset_previews/41/0.png"
+            ],
+            "thumbnail": "/asset_previews/41/0.png"
         },
         {
             "id": 42,
@@ -1073,8 +1081,10 @@
                 "Lyra and bonbon"
             ],
             "downloads": [],
-            "previews": [],
-            "thumbnail": "/assets/gamarenopic1.jpg"
+            "previews": [
+                "/asset_previews/42/0.png"
+            ],
+            "thumbnail": "/asset_previews/42/0.png"
         },
         {
             "id": 43,
@@ -1095,8 +1105,10 @@
                 "Lyra and bonbon"
             ],
             "downloads": [],
-            "previews": [],
-            "thumbnail": "/assets/gamarenopic2.jpg"
+            "previews": [
+                "/asset_previews/43/0.png"
+            ],
+            "thumbnail": "/asset_previews/43/0.png"
         },
         {
             "id": 44,
@@ -1116,8 +1128,10 @@
                 "MARECON ASSET JAM"
             ],
             "downloads": [],
-            "previews": [],
-            "thumbnail": "/assets/gamarenopic3.jpg"
+            "previews": [
+                "/asset_previews/44/0.png"
+            ],
+            "thumbnail": "/asset_previews/44/0.png"
         },
         {
             "id": 45,
@@ -11162,6 +11176,44 @@
                 "/asset_previews/345.gif"
             ],
             "thumbnail": "/asset_previews/345.gif"
+        },
+        {
+            "id": 394,
+            "name": "Sugarcube Corner 3D Model",
+            "description": "An attempt to recreate the interior of Sugarcube Corner as accurately as possible, staying faithful to its appearance in the original show. The 3D model is provided in FBX format.",
+            "attribution": "Sugarcube Corner 3D model by SoapExecutioner.",
+            "primaryAssetPack": "",
+            "license": [
+                {
+                    "name": "CC0 1.0",
+                    "url": "https://creativecommons.org/publicdomain/zero/1.0/"
+                }
+            ],
+            "author": [
+                "SoapExecutioner"
+            ],
+            "tags": [
+                "3D",
+                "Background",
+                "Prop"
+            ],
+            "assetPacks": [],
+            "downloads": [
+                "https://drive.google.com/file/d/1YQo-FxxVJGqgMtJYHQCo-wMOutzR8H5S/view?usp=drive_link",
+                "https://t.me/ponygamesarchive/4108"
+            ],
+            "previews": [
+                "/asset_previews/394/0.jpg",
+                "/asset_previews/394/1.jpg",
+                "/asset_previews/394/2.jpg",
+                "/asset_previews/394/3.jpg",
+                "/asset_previews/394/4.jpg",
+                "/asset_previews/394/5.jpg",
+                "/asset_previews/394/6.jpg",
+                "/asset_previews/394/7.jpg",
+                "/asset_previews/394/8.jpg"
+            ],
+            "thumbnail": "/asset_previews/394/0.jpg"
         }
     ]
 }

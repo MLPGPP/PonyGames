@@ -1,4 +1,37 @@
 {
   "_readme": "Missing games for the bounty board (bounties.html). See README.md, section 'Bounties'. The three entries below are EXAMPLES: replace them with real missing games.",
-  "bounties": []
+  "bounties": [
+    {
+      "id": "1",
+      "title": "Magical Moments Storybook",
+      "authors": [],
+      "year": "",
+      "platform": "",
+      "description": "Some screenshots: https://derpibooru.org/tags/magical+moments+storybook\nI don't actually know what you can or can't do in the game, so I'm not sure how much of those screenshots are edits outside of the game.",
+      "lastSeen": "Official MLP:FiM game that was on Treehousetv.com: https://web.archive.org/web/20110404035621/http://promos.treehousetv.com/mlp-friendship/make_a_story.aspx",
+      "lastSeenUrl": "",
+      "image": "https://derpicdn.net/img/view/2013/4/28/310334.png",
+      "status": "wanted"
+    },
+    {
+      "id": "2",
+      "title": "MLP FiM: (Curse of) The Lost Kingdom",
+      "authors": [
+        "Super Writer",
+        "00ToD00",
+        "Redkiwii",
+        "MrCbleck",
+        "the Ancient"
+      ],
+      "year": "2012-2014",
+      "platform": "",
+      "description": "\"A short while back I was browsing the \"Other Friendship is Magic Fangames\" over at TvTropes when I found a relatively unknown RPG sitting on the page. Curious, I followed the link to the game's website and I discovered that it was actually quite impressive and (surprisingly enough) is still under active development! What's more is that the game's demo is in a complete state other then the music, so we can probably expect it fairly soon.\"\n\nSome links:\n\nhttp://thebeansehreport.tumblr.com\nhttps://mlp-gaming.fandom.com/wiki/Curse_of_The_Lost_Kingdom\nhttps://steamcommunity.com/groups/MLPFIMTLK\nhttps://www.youtube.com/user/MrMslusher/videos\nhttps://steamcommunity.com/id/kirbycarr2\nhttps://www.equestriagaming.net/2012/09/mlp-fim-lost-kingdom-gameplay-footage.html\nhttps://www.equestriagaming.net/2012/07/mlp-fim-lost-kingdom_31.html",
+      "lastSeen": "Tumblr",
+      "lastSeenUrl": "https://web.archive.org/web/20260000000000*/http://thebeansehreport.tumblr.com/bugtest",
+      "image": "/assets/bounties/2/0.png",
+      "status": "found",
+      "foundGameId": "306",
+      "foundBy": "Antares"
+    }
+  ]
 }
