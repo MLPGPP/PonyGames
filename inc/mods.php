@@ -333,7 +333,8 @@ function mod_download_distributor(array $d): string
 
 /** What a download runs on (as in the sheet's "source": windows, linux, OSX…): value => what the site shows */
 /** The platforms a mod download runs on: the same ones as the games */
-const MOD_OS = ['windows' => 'Windows', 'web' => 'Web', 'flash' => 'Flash', 'linux' => 'Linux', 'osx' => 'OSX',
+// in the fixed order of platforms (platform_rank(): Windows, Mac, Linux, the others, Source code last)
+const MOD_OS = ['windows' => 'Windows', 'osx' => 'OSX', 'linux' => 'Linux', 'web' => 'Web', 'flash' => 'Flash',
     'android' => 'Android', 'ios' => 'iOS', 'vr' => 'VR', 'source' => 'Source code'];
 
 /** The platforms of a download: ["windows", "linux"] (the sheet can hold several, comma-separated) */
@@ -354,7 +355,7 @@ function mod_platforms(array $m): array
 {
     $have = [];
     foreach ((array)($m['downloads'] ?? []) as $d) if (empty($d['hidden'])) foreach ((array)($d['platforms'] ?? []) as $o) $have[$o] = true;
-    // in the games' order: Windows, Web, Flash, Linux, OSX, …
+    // in the fixed order: Windows, OSX, Linux, …, Source code
     return array_values(array_intersect_key(MOD_OS, $have));
 }
 

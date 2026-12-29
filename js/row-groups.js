@@ -9,6 +9,17 @@
 (function () {
   "use strict";
 
+  // the same as platform_rank() in inc/bootstrap.php
+  function rank(key) {
+    const k = String(key || "").trim().toLowerCase();
+    if (k === "" || k === "download") return 1000;
+    if (k.startsWith("win")) return 0;
+    if (k.startsWith("mac") || k.startsWith("osx") || k === "os x") return 1;
+    if (k.startsWith("linux")) return 2;
+    if (k.startsWith("source")) return 99;
+    return 50;
+  }
+
   function setup(box) {
     const rowSel = box.dataset.groupRows;
     const labelName = box.dataset.groupLabel;
@@ -45,8 +56,13 @@
         if (!groups.has(k.key)) groups.set(k.key, { name: k.name, rows: [] });
         groups.get(k.key).rows.push(row);
       });
-      // rows without a platform last
-      if (groups.has("")) { const g = groups.get(""); groups.delete(""); groups.set("", g); }
+      // the platforms in a fixed order: Windows, Mac, Linux, the others, Source code; rows without a platform last
+      if (labelName) {
+        const sorted = Array.from(groups.entries()).map((e, i) => [e, i])
+          .sort((a, b) => (rank(a[0][0]) - rank(b[0][0])) || (a[1] - b[1])).map((x) => x[0]);
+        groups.clear();
+        sorted.forEach(([k, g]) => groups.set(k, g));
+      }
       const old = new Map(Array.from(box.querySelectorAll(":scope > .rowgroup")).map((g) => [g.dataset.group, g]));
       groups.forEach((g, key) => {
         let el = old.get(key);

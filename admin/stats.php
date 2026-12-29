@@ -41,6 +41,7 @@ if ($oneDay !== null) {
         (int)$pdo->query('SELECT COALESCE(MIN(day), 0) FROM stats_days')->fetchColumn(),
         intdiv((int)$pdo->query('SELECT COALESCE(MIN(created_at), 0) FROM users')->fetchColumn(), 86400),
         (int)$pdo->query('SELECT COALESCE(MIN(day), 0) FROM game_clicks')->fetchColumn(),
+        (int)$pdo->query('SELECT COALESCE(MIN(day), 0) FROM build_clicks')->fetchColumn(),
     ]);
     $from = $starts ? min(min($starts), $today) : $today;
     $len = $to - $from + 1;
@@ -102,6 +103,12 @@ $isMod = fn(string $id): bool => (bool)preg_match('/^m\d+$/', $id);
 $pvF = $gameId !== null ? ' AND path = ' . $pdo->quote(stats_page_path($gameId)) : '';  // page_views
 $gF = $gameId !== null ? ' AND game_id = ' . $pdo->quote($gameId) : '';           // tables with a game_id
 
+// downloads per day: per build (build_clicks), and from before that the old clicks per game (game_clicks
+// 'download', no longer counted since): the history in the charts and per period. "All time" is the builds'
+// counts only (the archive's count from before + the clicks per build), as the pages show it.
+const DL_CLICKS = "(SELECT game_id, day FROM build_clicks UNION ALL SELECT game_id, day FROM game_clicks WHERE kind = 'download')";
+const DL_BUILDS = '(SELECT game_id, day FROM build_clicks)';
+
 /* ---------- headline numbers: this period vs. the one before ---------- */
 $count = function (string $table, string $where = '1') use ($one, $fromTs, $toTs, $prevTs): array {
     return [
@@ -122,10 +129,16 @@ $oldViews = $oldDays('views');
 $tiles = [
     'Visits' => array_map(fn($n, $range) => $n + $oldVisits(...$range), $byDay("SELECT COUNT(DISTINCT day || '|' || visitor) FROM page_views WHERE day BETWEEN ? AND ?$pvF"), [[$from, $to], [$prevFrom, $from - 1]]),
     'Page views' => array_map(fn($n, $range) => $n + $oldViews(...$range), $byDay("SELECT COALESCE(SUM(hits), 0) FROM page_views WHERE day BETWEEN ? AND ?$pvF"), [[$from, $to], [$prevFrom, $from - 1]]),
-    'Downloads' => $byDay("SELECT COUNT(*) FROM game_clicks WHERE kind = 'download' AND day BETWEEN ? AND ?$gF"),
+    'Downloads' => $byDay('SELECT COUNT(*) FROM ' . DL_CLICKS . " d WHERE day BETWEEN ? AND ?$gF"),
     'Plays' => $byDay("SELECT COUNT(*) FROM game_clicks WHERE kind = 'play' AND day BETWEEN ? AND ?$gF"),
 ];
 if ($gameId === null) $tiles['New accounts'] = $count('users');
+// downloads from before the site counted them itself: the archive's count, taken over once (download_baselines());
+// it has no day, so it counts in "All time" only
+$baselines = download_baselines();
+$baseOf = fn(?string $id): int => $id === null ? array_sum($baselines) : (int)($baselines[$id] ?? 0);
+$allTimePeriod = $days === 0 && $oneDay === null;
+if ($allTimePeriod) $tiles['Downloads'][0] = $one('SELECT COUNT(*) FROM ' . DL_BUILDS . " d WHERE 1$gF") + $baseOf($gameId);
 $tiles += [
     'Reviews' => $count('posts', "kind = 'review'$gF"),
     'Discussion posts' => $count('posts', "kind = 'comment'$gF"),
@@ -147,10 +160,8 @@ if ($pvF === '') foreach ($rows('SELECT day, visits, views FROM stats_days WHERE
     $visitsDay[(int)$r['day']] = (int)$r['visits'];
     $viewsDay[(int)$r['day']] = (int)$r['views'];
 }
-foreach ($rows("SELECT day, kind, COUNT(*) n FROM game_clicks WHERE day BETWEEN ? AND ?$gF GROUP BY day, kind", [$chartFrom, $chartTo]) as $r) {
-    if ($r['kind'] === 'download') $dlDay[(int)$r['day']] = (int)$r['n'];
-    else $playDay[(int)$r['day']] = (int)$r['n'];
-}
+foreach ($rows('SELECT day, COUNT(*) n FROM ' . DL_CLICKS . " d WHERE day BETWEEN ? AND ?$gF GROUP BY day", [$chartFrom, $chartTo]) as $r) $dlDay[(int)$r['day']] = (int)$r['n'];
+foreach ($rows("SELECT day, COUNT(*) n FROM game_clicks WHERE kind = 'play' AND day BETWEEN ? AND ?$gF GROUP BY day", [$chartFrom, $chartTo]) as $r) $playDay[(int)$r['day']] = (int)$r['n'];
 if ($gameId !== null) { // likes and bookmarks of the chosen game, per day
     foreach (['likes' => 'likeDay', 'user_bookmarks' => 'markDay'] as $table => $var) {
         foreach ($rows("SELECT created_at / 86400 d, COUNT(*) n FROM $table WHERE created_at >= ? AND created_at < ?$gF GROUP BY d", [$chartFrom * 86400, ($chartTo + 1) * 86400]) as $r) {
@@ -176,8 +187,11 @@ $add = function (string $id, string $k, int $n) use (&$top) {
 };
 foreach ($rows("SELECT substr(path, 7) id, SUM(hits) n FROM page_views WHERE day BETWEEN ? AND ? AND path LIKE '/game/%' GROUP BY path", [$from, $to]) as $r) $add((string)$r['id'], 'views', (int)$r['n']);
 foreach ($rows("SELECT 'm' || substr(path, 6) id, SUM(hits) n FROM page_views WHERE day BETWEEN ? AND ? AND path LIKE '/mod/%' GROUP BY path", [$from, $to]) as $r) $add((string)$r['id'], 'views', (int)$r['n']);
-foreach ($rows('SELECT game_id, kind, COUNT(*) n FROM game_clicks WHERE day BETWEEN ? AND ? GROUP BY game_id, kind', [$from, $to]) as $r) $add((string)$r['game_id'], (string)$r['kind'], (int)$r['n']);
+foreach ($rows("SELECT game_id, COUNT(*) n FROM game_clicks WHERE kind = 'play' AND day BETWEEN ? AND ? GROUP BY game_id", [$from, $to]) as $r) $add((string)$r['game_id'], 'play', (int)$r['n']);
+// downloads: per period with the old clicks per game (history); "All time": the builds' counts (baseline added below)
+foreach ($rows('SELECT game_id, COUNT(*) n FROM ' . ($days === 0 && $oneDay === null ? DL_BUILDS : DL_CLICKS) . ' d WHERE day BETWEEN ? AND ? GROUP BY game_id', [$from, $to]) as $r) $add((string)$r['game_id'], 'download', (int)$r['n']);
 foreach ($rows('SELECT game_id, COUNT(*) n FROM likes WHERE created_at >= ? AND created_at < ? GROUP BY game_id', [$fromTs, $toTs]) as $r) $add((string)$r['game_id'], 'likes', (int)$r['n']);
+if ($days === 0 && $oneDay === null) foreach (download_baselines() as $id => $n) $add((string)$id, 'download', (int)$n); // "All time": with the archive's earlier count
 $top = array_filter($top, fn($t, $id) => isset($games[$id]), ARRAY_FILTER_USE_BOTH);
 uasort($top, fn($a, $b) => ($b['views'] + 3 * ($b['download'] + $b['play'])) <=> ($a['views'] + 3 * ($a['download'] + $a['play'])));
 // games and mods in their own tables
@@ -208,7 +222,7 @@ $allTime = [
     'games listed' => count(array_filter(array_keys($games), fn($id) => !$isMod((string)$id))),
     'mods listed' => count(array_filter(array_keys($games), fn($id) => $isMod((string)$id))),
     'accounts' => $one('SELECT COUNT(*) FROM users'),
-    'downloads' => $one("SELECT COUNT(*) FROM game_clicks WHERE kind = 'download'"),
+    'downloads' => $one('SELECT COUNT(*) FROM ' . DL_BUILDS . ' d') + $baseOf(null),
     'plays' => $one("SELECT COUNT(*) FROM game_clicks WHERE kind = 'play'"),
     'reviews' => $one("SELECT COUNT(*) FROM posts WHERE kind = 'review' AND hidden = 0"),
     'likes' => $one('SELECT COUNT(*) FROM likes'),
@@ -218,7 +232,7 @@ if ($gameId !== null) { // everything this game ever got
     $rating = $rows("SELECT COUNT(*) n, AVG(rating) avg FROM posts WHERE kind = 'review' AND hidden = 0$gF")[0];
     $allTime = [
         'page views' => $one("SELECT COALESCE(SUM(hits), 0) FROM page_views WHERE 1$pvF"),
-        'downloads' => $one("SELECT COUNT(*) FROM game_clicks WHERE kind = 'download'$gF"),
+        'downloads' => $one('SELECT COUNT(*) FROM ' . DL_BUILDS . " d WHERE 1$gF") + $baseOf($gameId),
         'plays' => $one("SELECT COUNT(*) FROM game_clicks WHERE kind = 'play'$gF"),
         'likes' => $one("SELECT COUNT(*) FROM likes WHERE 1$gF"),
         'bookmarks' => $one("SELECT COUNT(*) FROM user_bookmarks WHERE 1$gF"),
@@ -376,6 +390,8 @@ admin_nav('stats');
   </section>
   <section class="panel">
     <?= line_chart('Downloads and plays' . ($step >= 30 ? ' per 30 days' : ($step > 1 ? ' per week' : ' per day')), [['Downloads', '--series-1', $bucket($dlDay)], ['Plays', '--series-2', $bucket($playDay)]], $step, $oneDay) ?>
+<?php if ($baseAt = download_baseline_at()): ?>    <p class="muted stats__hint">Downloads are counted here, per build (clicks on download links, once per visitor, build and day). The archive's counts from before were taken over on <?= h(gmdate('M j, Y', $baseAt)) ?> (<?= number_format($baseOf($gameId)) ?>): they have no day, so they're only in “All time”. The days before that show the clicks the site counted per game then (history only: “All time” is the builds' counts).</p>
+<?php endif ?>
   </section>
 <?php if ($game): ?>
   <section class="panel">

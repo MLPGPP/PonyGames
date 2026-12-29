@@ -3124,6 +3124,10 @@ body.gf-locked {
 
 .dl-platform__downloads b { font-weight: 600; color: var(--color-text); }
 .dl-platform__downloads[hidden] { display: none; }
+/* all versions of a platform together */
+.dl-platform__total { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.75rem; color: var(--color-text-muted); white-space: nowrap; }
+.dl-platform__total b { font-weight: 600; color: var(--color-text); }
+.dl-platform__total[hidden] { display: none; }
 
 .dl-platform__version,
 .dl-platform__count {

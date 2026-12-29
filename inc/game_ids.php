@@ -20,7 +20,7 @@
 declare(strict_types=1);
 
 /** The tables with a game_id column (mods use "m<id>": not touched here) */
-const GAME_ID_TABLES = ['likes', 'posts', 'reports', 'game_clicks', 'user_bookmarks', 'notifications', 'submissions'];
+const GAME_ID_TABLES = ['likes', 'posts', 'reports', 'game_clicks', 'build_clicks', 'build_baseline', 'user_bookmarks', 'notifications', 'submissions'];
 
 /** Moves everything of game $from to game $to in the database (on a merge, the two add up; doubles go). */
 function game_ids_db_move(string $from, string $to): void

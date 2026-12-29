@@ -70,7 +70,7 @@ if (trim((string)($mod['gameVersion'] ?? '')) !== '') $facts['Game version'] = h
 if (trim((string)($mod['requires'] ?? '')) !== '') $facts['Requires'] = h((string)$mod['requires']);
 if (isset(MOD_STATUSES[$mod['status'] ?? ''])) $facts['Status'] = h(MOD_STATUSES[$mod['status']]);
 if (isset(MOD_DISTRIBUTING[$mod['distributing'] ?? ''])) $facts['Price'] = h(MOD_DISTRIBUTING[$mod['distributing']]);
-if ($pl = mod_platforms($mod)) $facts['Platforms'] = h(implode(', ', $pl));
+if ($pl = mod_platforms($mod)) $facts['Platforms'] = h(implode(', ', platforms_sorted($pl)));
 if (!empty($mod['characters'])) $facts['Characters'] = h(implode(', ', (array)$mod['characters']));
 if (($r = release_text((string)($mod['releaseDate'] ?? ''))) !== '') $facts['Released'] = h($r);
 if (($a = release_text((string)($mod['dateAdded'] ?? ''))) !== '') $facts['Added'] = h($a);
@@ -86,10 +86,9 @@ $cid = 'm' . $mod['id'];
 $item = community_items()[$cid];
 $summary = community_summary($cid);
 $posts = community_posts($cid, $me);
-// downloads: the archive's count (games.mare.by/m/count/all) when the mod has builds there, else the clicks counted here
+// downloads: counted here (clicks on its download links), on top of the archive's count from before (download_baselines())
 require_once __DIR__ . '/inc/archive_counts.php';
-$archiveDl = mod_archive_downloads($mod);
-$dl = $archiveDl ?? (int)($summary['downloads'] ?? 0);
+$dl = (int)($summary['downloads'] ?? 0);
 $pl = (int)($summary['plays'] ?? 0);
 
 render_page_start($title . ' (' . $baseName . ' mod)', 'games', $short !== '' ? $short : mb_substr($description, 0, 155), false, [
@@ -201,7 +200,7 @@ render_page_start($title . ' (' . $baseName . ' mod)', 'games', $short !== '' ? 
           </ul>
 <?php endif; ?>
           <p class="game__counters"<?= $dl + $pl ? '' : ' hidden' ?>>
-            <span title="<?= $archiveDl !== null ? 'Downloads of its builds from the archive' : 'Times a download link was clicked (once per visitor per day)' ?>"<?= $dl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg> <b data-click-count="download"><?= number_format($dl) ?></b> download<?= $dl === 1 ? '' : 's' ?></span>
+            <span title="Downloads: clicks on its download links (once per visitor per day), with the archive's count from before the site counted them"<?= $dl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg> <b data-click-count="download"><?= number_format($dl) ?></b> download<?= $dl === 1 ? '' : 's' ?></span>
             <span title="Times it was opened to play in the browser"<?= $pl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg> <b data-click-count="play"><?= number_format($pl) ?></b> play<?= $pl === 1 ? '' : 's' ?></span>
           </p>
           <div class="game__links">
@@ -210,7 +209,8 @@ render_page_start($title . ' (' . $baseName . ' mod)', 'games', $short !== '' ? 
 $row = function (array $d, bool $withVersion = false) use ($cid, $btnText): string {
     $type = classify_download($d);
     // clicks count as downloads (or plays), as for games; the maker's site doesn't count
-    $track = $type === 'source' || !empty($d['_site']) ? '' : ' data-track="' . ($type === 'web' ? 'play' : 'download') . '" data-track-game="' . h($cid) . '"';
+    $track = $type === 'source' || !empty($d['_site']) ? '' : ' data-track="' . ($type === 'web' ? 'play' : 'download') . '" data-track-game="' . h($cid) . '"'
+        . ' data-track-build="' . h(download_build_key($d)) . '"'; // a mirror counts for the same build
     $out = '<div class="download-row"><div class="download-row__btns">'
         . '<a class="download-row__btn" href="' . h((string)$d['url']) . '" target="_blank" rel="noopener noreferrer"' . $track . '>' . h(!empty($d['_site']) ? (string)$d['buttonText'] : $btnText[$type]) . '</a>';
     foreach (empty($d['_site']) ? mod_build_mirrors($d) : [] as $mi) { // a build in the archive: its mirror, as for games
@@ -238,6 +238,7 @@ if (isset($blocks['']) && count($blocks) > 1) {
     foreach ($blocks as $os => &$list) if ($os !== '') $list = array_merge($list, $blocks['']);
     unset($list, $blocks['']);
 }
+uksort($blocks, fn($a, $b) => platform_rank($a === '' ? '' : MOD_OS[$a]) <=> platform_rank($b === '' ? '' : MOD_OS[$b])); // Windows, Mac, Linux, …, Source last
 foreach ($blocks as $os => $list):
     $bName = $os === '' ? 'Download' : MOD_OS[$os];
     $bVersions = $bExtra = [];

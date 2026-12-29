@@ -216,7 +216,7 @@ function download_version_name(array $d): string
  * [['name', 'rows', 'count' (archive downloads or null), 'recommended', 'tag' (" (newest)"…)]].
  * A recommended version always comes first. Rows of one version (Play + Download) stay together.
  */
-function download_versions(array $list, string $order = ''): array
+function download_versions(array $list, string $order = '', ?array $counts = null): array
 {
     $versions = [];
     foreach ($order === 'manual' ? $list : array_reverse($list) as $d) {
@@ -226,7 +226,8 @@ function download_versions(array $list, string $order = ''): array
         if (!empty($d['recommended'])) $versions[$k]['recommended'] = true;
     }
     $versions = array_values($versions);
-    foreach ($versions as $i => &$v) { $v['count'] = function_exists('archive_downloads') ? archive_downloads($v['rows']) : null; $v['i'] = $i; }
+    // $counts: downloads per build key (build_download_counts()); without: the archive's
+    foreach ($versions as $i => &$v) { $v['count'] = $counts !== null ? rows_download_count($v['rows'], $counts) : (function_exists('archive_downloads') ? archive_downloads($v['rows']) : null); $v['i'] = $i; }
     unset($v);
     usort($versions, function ($a, $b) use ($order) {
         if ($a['recommended'] !== $b['recommended']) return $a['recommended'] ? -1 : 1;
@@ -240,6 +241,16 @@ function download_versions(array $list, string $order = ''): array
     }
     unset($v);
     return $versions;
+}
+
+/** The downloads of these rows (each build once: a Play and a Download of one build are one) from build key => n, or null when none */
+function rows_download_count(array $rows, array $counts): ?int
+{
+    $keys = [];
+    foreach ($rows as $d) if (is_array($d) && ($k = download_build_key($d)) !== '') $keys[$k] = true;
+    $n = 0;
+    foreach (array_keys($keys) as $k) $n += (int)($counts[$k] ?? 0);
+    return $n > 0 ? $n : null;
 }
 
 /** One recommended version per platform (label): the first one marked keeps it, the others lose it */

@@ -193,3 +193,24 @@ function archive_download_size(array $d, string $kind = 'games'): string
     $size = $id !== '' ? (archive_sizes($kind)[$id] ?? 0) : 0;
     return $size > 0 ? archive_size($size) : '';
 }
+
+/**
+ * Which game or mod each archive build belongs to: "games:<build id>" / "mods:<number>" => item id
+ * (a game's id, or "m<id>" for a mod), from the downloads on the site now.
+ */
+function archive_build_owners(): array
+{
+    $out = [];
+    foreach (community_items() as $id => $it) {
+        if (preg_match('/^m\d+$/', (string)$id)) {
+            foreach ((array)($it['downloads'] ?? []) as $d) {
+                $b = (string)($d['build'] ?? '');
+                if ($b === '' && preg_match('#^(?:https?://)?games\.mare\.by/m/(\d+)$#i', (string)($d['url'] ?? ''), $x)) $b = $x[1];
+                if (preg_match('/^\d+$/', $b)) $out['mods:' . $b] ??= (string)$id;
+            }
+        } else {
+            foreach (archive_build_ids((array)($it['downloads'] ?? [])) as $b) $out['games:' . $b] ??= (string)$id;
+        }
+    }
+    return $out;
+}

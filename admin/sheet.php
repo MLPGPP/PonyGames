@@ -137,6 +137,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $errors[] = 'Nothing was changed: ' . $e->getMessage();
             }
         }
+        if (($_POST['do'] ?? '') === 'push-recommended') {
+            // every game: the column "recommended" gets the site's ★ (only the rows where it differs)
+            try {
+                $export = sheet_export();
+                if (!in_array(SRC_RECOMMENDED, $export['columns'] ?? [], true)) throw new RuntimeException('“source” has no column “' . SRC_RECOMMENDED . '” yet: add a column with that header, and paste the new tools/google-sheet-sync.gs (a new version of the web app).');
+                $changes = sheet_recommended_changes(array_values(all_games()), $export);
+                $problems = [];
+                foreach (array_chunk($changes, 40) as $part) {
+                    $res = sheet_post(['action' => 'changes', 'changes' => $part, 'adds' => []], 240);
+                    if (empty($res['ok'])) throw new RuntimeException('the sheet said: ' . ($res['error'] ?? 'no answer'));
+                    foreach ((array)($res['results'] ?? []) as $r) if (!empty($r['error'])) $problems[] = '#' . ($r['id'] ?? '?') . ': ' . $r['error'];
+                }
+                sheet_export_forget();
+                $n = array_sum(array_map(fn($c) => count($c['set']['_builds']['builds']), $changes));
+                $_SESSION['admin_flash'] = $changes ? 'Wrote the ★ of ' . $n . ' version' . ($n === 1 ? '' : 's') . ' (' . count($changes) . ' games) in the column “' . SRC_RECOMMENDED . '”.' : 'Nothing to write: the column “' . SRC_RECOMMENDED . '” already has the site\'s ★ everywhere.';
+                if ($problems) $_SESSION['admin_flash'] .= ' Problems: ' . implode('; ', array_slice($problems, 0, 8));
+                header('Location: sheet.php'); exit;
+            } catch (Throwable $e) {
+                $errors[] = 'Nothing was changed: ' . $e->getMessage();
+            }
+        }
         $pick = array_flip(array_map('strval', (array)($_POST['ids'] ?? [])));
         // the ticked fields per game (Sheet → site / Site → sheet "What would change?"); none sent: all of them
         $fieldsOf = function (string $id): ?array {
@@ -489,6 +510,8 @@ if ($errors) { echo '<div class="flash flash--error">'; foreach ($errors as $e) 
       <td class="muted">Games and builds the sheet has and the site not (yet).</td></tr>
     <tr><th>Site → sheet</th><td class="row"><form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="missing-sheet"><button<?= $dir === 'missing-sheet' ? ' class="primary"' : '' ?>>Games only on the site</button></form> <form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="versions-sheet"><button<?= $dir === 'versions-sheet' ? ' class="primary"' : '' ?>>Missing versions in the sheet</button></form></td>
       <td class="muted">Games and versions the site has and the sheet not (added while the sheet wasn't linked, or after a problem): sync them again, chosen per version.</td></tr>
+    <tr><th></th><td class="row"><form method="post" data-busy="Writing the ★ in the sheet… (can take a minute)"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="do" value="push-recommended"><button data-confirm="Write the site's ★ (recommended version) of every game in the column “recommended” of “source”? Only cells that differ are changed." title="The column “recommended” follows the site by itself after every save; this fills it in once for all games (for example right after adding the column).">Recommended (★) to the sheet</button></form></td>
+      <td class="muted">The column “recommended” (yes or empty): the site's ★ per version. It follows the site by itself; this writes it once for all games.</td></tr>
     <tr><th>Check</th><td class="row"><form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="fix"><button<?= $dir === 'fix' ? ' class="primary"' : '' ?>>Fix problems</button></form> <form method="get" data-busy="Getting the sheet… (can take a minute)"><input type="hidden" name="compare" value="descriptions"><button<?= $dir === 'descriptions' ? ' class="primary"' : '' ?>>Different descriptions</button></form></td>
       <td class="muted">Fix problems: what the other lists skip (another name under the same id, a game whose id isn't in the sheet, a value the site can't use). Different descriptions: games whose builds have more than one description in the sheet.</td></tr>
   </table>

@@ -119,6 +119,9 @@ const SYNC_COLUMNS = ['id', "name's", 'version', 'platform', 'telegram', 'mare.b
   'release date', 'type', 'characters', 'playtime', 'added to the sheet', 'scrogne', 'windows logic', 'screenshots id',
   // the rest of a version's row, kept on the site too (inc/version_fields.php)
   'distributing platform', 'distributing', 'screenshots', 'developed for jam', 'languages', 'md5', 'additional information'];
+// the site's ★ per version ("yes" or empty): written by the site only (inc/sheet_source.php src_version_meta()).
+// Not in SYNC_COLUMNS: editing it in the sheet sends nothing to the site. Add a column with this header to use it.
+const RECOMMENDED_COLUMN = 'recommended';
 // sheet status -> status on the site (the same as in inc/sheet_source.php)
 const STATUS_GROUP = {
   'released': 'Released', 'beta': 'In Development', 'demo': 'In Development', 'concept': 'Upcoming',
@@ -507,7 +510,7 @@ function exportGames_() {
     const id = cellText_(line[idCol], tz).trim();
     if (id === '') return;
     const values = {};
-    names.forEach(function (n, c) { if (n && (SYNC_COLUMNS.indexOf(n) !== -1 || n === 'additional information')) values[n] = cellText_(line[c], tz); });
+    names.forEach(function (n, c) { if (n && (SYNC_COLUMNS.indexOf(n) !== -1 || n === 'additional information' || n === RECOMMENDED_COLUMN)) values[n] = cellText_(line[c], tz); });
     if (!games[id]) { games[id] = { id: id, rows: [] }; order.push(id); }
     games[id].rows.push({ row: FIRST_ROW + i, values: values }); // row: the sheet's row number (shown when comparing)
   });
@@ -1183,7 +1186,16 @@ function applyChanges_(body) {
         n++;
       };
       const lC = col('source link');
-      const putMeta = function (r, b) { versionMeta_(b).forEach(function (m) { put(r, col(m[0]), m[1]); }); };
+      const putMeta = function (r, b) {
+        versionMeta_(b).forEach(function (m) { put(r, col(m[0]), m[1]); });
+        // "recommended": the site's ★ ("yes" or empty); also emptied when the site takes it away
+        const rc = col(RECOMMENDED_COLUMN);
+        if (b.recommended !== undefined && rc !== -1 && !formulas[r][rc] && cellText_(values[r][rc], tz) !== String(b.recommended)) {
+          sheet.getRange(r + 1, rc + 1).setValue(String(b.recommended));
+          values[r][rc] = String(b.recommended);
+          n++;
+        }
+      };
       // a row of the game without a version yet (no build id, no version): a new version goes in there first,
       // so the game's own row counts as a version (each such row only once)
       const filled = {};
@@ -1399,7 +1411,7 @@ function applyChanges_(body) {
             SpreadsheetApp.flush();
             sheet.getRange(row, 1, 1, names.length).copyTo(sheet.getRange(at, 1, 1, names.length));
             sheet.getRange(at, 1, 1, names.length).clearNote();
-            ['archive build id', 'version', 'platform', 'telegram', 'md5'].forEach(function (name) {
+            ['archive build id', 'version', 'platform', 'telegram', 'md5', RECOMMENDED_COLUMN].forEach(function (name) {
               const c = col(name);
               if (c !== -1 && !sheet.getRange(at, c + 1).getFormula()) sheet.getRange(at, c + 1).setValue('');
             });
@@ -1419,6 +1431,7 @@ function applyChanges_(body) {
           if (b.link) set('source link', b.link);
           if (b.telegram) set('telegram', b.telegram);
           if (b.md5) set('md5', b.md5);
+          if (b.recommended) set(RECOMMENDED_COLUMN, b.recommended);
           versionMeta_(b).forEach(function (m) { set(m[0], m[1]); });
         } catch (err) {
           // one version that can't be written doesn't stop the rest
@@ -1478,6 +1491,7 @@ function applyChanges_(body) {
       set('platform', p.b.platform || '');
       if (p.b.telegram) set('telegram', p.b.telegram);
       if (p.b.md5) set('md5', p.b.md5);
+      if (p.b.recommended) set(RECOMMENDED_COLUMN, p.b.recommended);
       versionMeta_(p.b).forEach(function (m) { set(m[0], m[1]); }); // else the game row's values (copied)
       set('added to the sheet', Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
     }

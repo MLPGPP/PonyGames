@@ -6,7 +6,7 @@
  *   GET /api/ratings.php -> { "ratings":   { "<game id>": [average, number of reviews], ... },
  *                             "likes":     { "<game id>": n, ... },
  *                             "bookmarks": { "<game id>": n, ... },
- *                             "downloads": { "<game id>": n, ... },   (the archive's count, else api/track.php)
+ *                             "downloads": { "<game id>": n, ... },   (api/track.php + the archive's earlier count)
  *                             "plays":     { "<game id>": n, ... } }
  *
  * Hidden reviews don't count; bookmarks are those of members (the others only
@@ -27,25 +27,18 @@ try {
     foreach ($rows as $r) $ratings[(string)$r['game_id']] = [round((float)$r['avg'], 1), (int)$r['n']];
     foreach (db()->query('SELECT game_id, COUNT(*) AS n FROM likes GROUP BY game_id') as $r) $likes[(string)$r['game_id']] = (int)$r['n'];
     foreach (db()->query('SELECT game_id, COUNT(*) AS n FROM user_bookmarks GROUP BY game_id') as $r) $bookmarks[(string)$r['game_id']] = (int)$r['n'];
-    foreach (db()->query('SELECT game_id, kind, COUNT(*) AS n FROM game_clicks GROUP BY game_id, kind') as $r) {
-        if ($r['kind'] === 'download') $downloads[(string)$r['game_id']] = (int)$r['n'];
-        else $plays[(string)$r['game_id']] = (int)$r['n'];
-    }
+    // plays per game; downloads per build (below; the old clicks per game don't count)
+    foreach (db()->query("SELECT game_id, COUNT(*) AS n FROM game_clicks WHERE kind = 'play' GROUP BY game_id") as $r) $plays[(string)$r['game_id']] = (int)$r['n'];
 } catch (Throwable $e) {
     error_log('ratings api: ' . $e->getMessage());
 }
-// downloads: the archive's count (games.mare.by) for games with builds there; others keep the clicks counted here
-require_once __DIR__ . '/../inc/archive_counts.php';
-foreach (all_games() as $g) {
-    $n = game_archive_downloads($g);
-    if ($n !== null) { if ($n > 0) $downloads[(string)$g['id']] = $n; else unset($downloads[(string)$g['id']]); }
+// downloads: those of all builds (once per visitor, build and day), on top of the archive's count from before the site
+// counted them (download_baselines())
+try {
+    foreach (db()->query('SELECT game_id, COUNT(*) AS n FROM build_clicks GROUP BY game_id') as $r) $downloads[(string)$r['game_id']] = ($downloads[(string)$r['game_id']] ?? 0) + (int)$r['n'];
+} catch (Throwable $e) {
+    error_log('ratings api: ' . $e->getMessage());
 }
-// mods ("m<id>") with builds in the archive's mods folder: their count from games.mare.by/m/count/all
-require_once __DIR__ . '/../inc/mods.php';
-foreach (all_mods() as $m) {
-    $n = mod_archive_downloads($m);
-    $k = 'm' . $m['id'];
-    if ($n !== null) { if ($n > 0) $downloads[$k] = $n; else unset($downloads[$k]); }
-}
+foreach (download_baselines() as $id => $n) $downloads[(string)$id] = ($downloads[(string)$id] ?? 0) + $n;
 echo json_encode(['ratings' => (object)$ratings, 'likes' => (object)$likes, 'bookmarks' => (object)$bookmarks,
     'downloads' => (object)$downloads, 'plays' => (object)$plays], JSON_UNESCAPED_SLASHES);

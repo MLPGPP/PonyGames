@@ -42,6 +42,8 @@ const SRC = [
     'autumn' => 'windows logic',
     'shots' => 'screenshots id',
 ];
+/** The column with the site's ★ (site → sheet only, src_version_meta()); not in SRC: the site never reads it */
+const SRC_RECOMMENDED = 'recommended';
 /** Columns of a build: an edit there rebuilds the game's downloads. */
 const SRC_BUILD_KEYS = ['version', 'platform', 'telegram', 'mare', 'build', 'type', 'scrogne', 'autumn'];
 /** Row types in "source" whose builds are downloads on the site, and the ones that never are. */
@@ -656,6 +658,9 @@ function src_version_meta(array $d): array
     if (($r = (string)($d['released'] ?? '')) !== '') $out['release'] = $r;
     if (($a = (string)($d['age'] ?? '')) !== '') $out['age'] = $a;
     if ($au = array_values(array_filter(array_map('strval', (array)($d['author'] ?? []))))) $out['author'] = implode(', ', src_sheet_list($au));
+    // the ★ of the site (the recommended version of its platform): "yes" or empty in the column "recommended".
+    // Always sent (also empty), so a ★ taken away empties the cell; only the site decides it.
+    $out['recommended'] = !empty($d['recommended']) ? 'yes' : '';
     // the rest of what the sheet has about it (inc/version_fields.php): column => value
     $x = [];
     foreach (version_sheet_clean((array)($d['sheet'] ?? [])) as $k => $v) $x[VERSION_SHEET_FIELDS[$k][0]] = $v;
@@ -692,6 +697,7 @@ function src_builds(array $g): array
         if ($tg !== '') $b['telegram'] = $tg;
         if (!empty($d['md5'])) $b['md5'] = strtoupper((string)$d['md5']);
         $b += src_version_meta($d); // a Play and a Download of one build: the first one's details
+        if (!empty($d['recommended'])) $b['recommended'] = 'yes'; // ★ on either of them
         $out[$m[1]] = $b;
     }
     return $out;

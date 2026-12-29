@@ -87,7 +87,7 @@ if ($game) {
     if ($rt = release_text($game['releaseDate'] ?? '')) $facts['Released'] = h($rt);
     if (!empty($game['playtime']) && !in_array($game['playtime'], ['Unknown', 'N/A'], true)) $facts['Playtime'] = h($game['playtime']);
     if (!empty($game['engine']) && $game['engine'] !== 'Unknown') $facts['Engine'] = h($game['engine']);
-    if (!empty($game['platforms'])) $facts['Platforms'] = h(implode(', ', (array)$game['platforms']));
+    if (!empty($game['platforms'])) $facts['Platforms'] = h(implode(', ', platforms_sorted((array)$game['platforms'])));
     if (!empty($game['characters'])) $facts['Characters'] = h(implode(', ', (array)$game['characters']));
     if (!empty($game['dateAdded']) && ($ts = strtotime($game['dateAdded']))) $facts['Added'] = h(date('F j, Y', $ts));
     // pony mods made for this game (/mods/<game>)
@@ -152,7 +152,7 @@ if ($game) {
     ];
     if (!$nsfw && $images) $jsonLd['image'] = site_url() . $images[0];
     if (!empty($game['releaseDate'])) $jsonLd['datePublished'] = $game['releaseDate'];
-    if (!empty($game['platforms'])) $jsonLd['gamePlatform'] = array_values((array)$game['platforms']);
+    if (!empty($game['platforms'])) $jsonLd['gamePlatform'] = platforms_sorted((array)$game['platforms']);
     if ($summary['reviews'] > 0 && $summary['rating'] !== null) {
         $jsonLd['aggregateRating'] = ['@type' => 'AggregateRating', 'ratingValue' => $summary['rating'], 'ratingCount' => $summary['reviews'], 'bestRating' => 5, 'worstRating' => 1];
     }
@@ -325,13 +325,12 @@ if ($game) {
 <?php endif; ?>
 
 <?php
-    // downloads: the archive's count (games.mare.by) when the game has builds there, else the clicks counted here
-    $archiveDl = game_archive_downloads($game);
-    $dl = $archiveDl ?? (int)($summary['downloads'] ?? 0);
+    // downloads: counted here (clicks on its download links), on top of the archive's count from before (download_baselines())
+    $dl = (int)($summary['downloads'] ?? 0);
     $pl = (int)($summary['plays'] ?? 0);
 ?>
           <p class="game__counters"<?= $dl + $pl ? '' : ' hidden' ?>>
-            <span title="<?= $archiveDl !== null ? 'Downloads of its builds from the archive' : 'Times a download link was clicked (once per visitor per day)' ?>"<?= $dl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg> <b data-click-count="download"><?= number_format($dl) ?></b> download<?= $dl === 1 ? '' : 's' ?></span>
+            <span title="Downloads: clicks on its download links (once per visitor per day), with the archive's count from before the site counted them"<?= $dl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg> <b data-click-count="download"><?= number_format($dl) ?></b> download<?= $dl === 1 ? '' : 's' ?></span>
             <span title="Times the game was opened to play in the browser"<?= $pl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg> <b data-click-count="play"><?= number_format($pl) ?></b> play<?= $pl === 1 ? '' : 's' ?></span>
           </p>
           <div class="game__links">
@@ -372,7 +371,8 @@ if ($game) {
     $row = function (array $d) use ($game, $btnText): string {
         // "Play" buttons (browser / Flash games) count as plays, the rest as downloads
         $isPlay = $d['_type'] === 'web' || preg_match('/^\s*play\b/i', (string)($d['buttonText'] ?? ''));
-        $track = $d['_type'] === 'source' ? '' : ' data-track="' . ($isPlay ? 'play' : 'download') . '" data-track-game="' . h((string)$game['id']) . '"';
+        $track = $d['_type'] === 'source' ? '' : ' data-track="' . ($isPlay ? 'play' : 'download') . '" data-track-game="' . h((string)$game['id']) . '"'
+            . ' data-track-build="' . h(download_build_key($d)) . '"'; // a mirror counts for the same build
         // Flash games on flash.mare.by open in a player on this page
         $embed = fn(string $url) => $isPlay && embeddable_play_url($url) ? ' data-embed' : '';
         $out = '            <div class="download-row" data-version="' . h(mb_strtolower((string)($d['version'] ?? '') . ' ' . ($d['label'] ?? ''))) . '">' . "\n"
@@ -398,6 +398,8 @@ if ($game) {
         if (!empty($d['_author'])) { $author[] = $d; continue; }
         $groups[mb_strtolower(trim((string)($d['label'] ?? '')) ?: 'download')][] = $d;
     }
+    uksort($groups, fn($a, $b) => platform_rank((string)$a) <=> platform_rank((string)$b)); // Windows, Mac, Linux, …, Source last
+    $buildCounts = build_download_counts((string)$game['id']); // downloads per build (counted here, with the archive's from before)
     $versionName = fn(array $d): string => download_version_name($d);
 ?>
 <?php foreach ($author as $d) echo $row($d); ?>
@@ -416,7 +418,7 @@ if ($game) {
 <?php foreach ($groups as $list):
     // the versions in the game's order (newest first, most downloads, or as in the editor), a recommended one first;
     // a Play and a Download of one version stay together; 'count': downloads in the archive (null: not known)
-    $versions = download_versions($list, (string)($game['versionOrder'] ?? ''));
+    $versions = download_versions($list, (string)($game['versionOrder'] ?? ''), $buildCounts);
     $label = trim((string)($list[0]['label'] ?? '')) ?: 'Download';
     ?>
             <div class="dl-platform" data-dl-platform>
@@ -428,7 +430,12 @@ if ($game) {
 <?php elseif (count($versions) > 1): ?>
                   <span class="dl-platform__count"><?= count($versions) ?> versions</span>
 <?php endif; ?>
-                  <span class="dl-platform__downloads" data-dl-downloads title="Downloads of this version from the archive"<?= $versions[0]['count'] === null ? ' hidden' : '' ?>><?= DL_ICON ?> <b><?= $versions[0]['count'] !== null ? number_format($versions[0]['count']) : '' ?></b></span>
+<?php if (count($versions) === 1): // more versions: each one's count is in the list, the head has the total ?>
+                  <span class="dl-platform__downloads" data-dl-downloads title="Downloads of this version"<?= $versions[0]['count'] === null ? ' hidden' : '' ?>><?= DL_ICON ?> <b><?= $versions[0]['count'] !== null ? number_format($versions[0]['count']) : '' ?></b></span>
+<?php endif; ?>
+<?php if (count($versions) > 1 && ($platformTotal = rows_download_count($list, $buildCounts)) !== null): // all its versions together (a build counts once) ?>
+                  <span class="dl-platform__total" title="Downloads of all <?= h($label) ?> versions together"><?= DL_ICON ?> <b><?= number_format($platformTotal) ?></b> in total</span>
+<?php endif; ?>
                 </span>
               </div>
 <?php if (count($versions) > 1): ?>

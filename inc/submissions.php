@@ -169,7 +169,8 @@ function submission_links_grouped(array $links): array
     $key = fn($l) => mb_strtolower(trim((string)($l['label'] ?? '')));
     $order = [];
     foreach ($links as $l) $order[$key($l)] ??= count($order);
-    if (isset($order[''])) $order[''] = PHP_INT_MAX;
+    // the platforms in the fixed order (platform_rank(), as js/row-groups.js shows them), rows without one last
+    foreach ($order as $k => $n) $order[$k] = ($k === '' ? 1000 : platform_rank($k)) * 100000 + $n;
     $i = 0;
     $list = array_map(function ($l) use (&$i) { return [$i++, $l]; }, array_values($links));
     usort($list, fn($p, $q) => [$order[$key($p[1])], $p[0]] <=> [$order[$key($q[1])], $q[0]]);

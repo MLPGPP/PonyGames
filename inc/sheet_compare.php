@@ -1168,3 +1168,34 @@ function sheet_apply_version_info(array $g, array $item, array $pick): array
     unset($d);
     return $g;
 }
+
+/**
+ * The column "recommended" of every game where it differs from the site's ★: changes for the script
+ * (only the build id or link and the ★: the script finds the row and changes nothing else in it).
+ */
+function sheet_recommended_changes(array $games, array $export): array
+{
+    $out = [];
+    foreach ($games as $g) {
+        $rows = $export['games'][(string)($g['id'] ?? '')] ?? null;
+        if ($rows === null || !sheet_same_game($g, $rows)) continue;
+        $cell = fn(array $r) => mb_strtolower(trim((string)($r[SRC_RECOMMENDED] ?? ''))) === 'yes' ? 'yes' : '';
+        $byBuild = $byLink = [];
+        foreach ($rows as $r) {
+            $b = src_val($r, 'build');
+            if (preg_match('/^\d+$/', $b)) $byBuild[$b] ??= $r;
+            elseif (preg_match('#^https?://#', $u = src_val($r, 'url'))) $byLink[$u] ??= $r;
+        }
+        $entries = [];
+        foreach (src_builds($g) as $bid => $b) {
+            $r = $byBuild[(string)$bid] ?? null;
+            if ($r !== null && $cell($r) !== ($b['recommended'] ?? '')) $entries[] = ['build' => (string)$bid, 'old_build' => null, 'recommended' => $b['recommended'] ?? ''];
+        }
+        foreach (src_links($g) as $l) {
+            $r = $byLink[$l['link']] ?? null;
+            if ($r !== null && $cell($r) !== ($l['recommended'] ?? '')) $entries[] = ['build' => '', 'link' => $l['link'], 'edit' => true, 'recommended' => $l['recommended'] ?? ''];
+        }
+        if ($entries) $out[] = ['id' => (string)$g['id'], 'title' => src_sheet_name($g), 'set' => ['_builds' => ['mode' => 'builds', 'builds' => $entries]]];
+    }
+    return $out;
+}
