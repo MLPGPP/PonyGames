@@ -5,8 +5,10 @@ declare(strict_types=1);
 require __DIR__ . '/../inc/screenshots.php';
 require __DIR__ . '/../inc/admin_ui.php';
 require_once __DIR__ . '/../inc/game_ids.php'; // change, swap and merge ids (exceptions)
+require_once __DIR__ . '/../inc/correction_drafts.php'; // corrections edited before they're accepted
 
 $csrf = admin_require();
+
 
 /* ---------------------------------------------------------------- download */
 if (isset($_GET['download'])) {
@@ -20,6 +22,7 @@ if (isset($_GET['download'])) {
 $errors = [];
 $posted = null;
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    post_unpack(); // the download rows' fields, packed in one by admin.js (inc/bootstrap.php)
     if (!admin_csrf_ok()) {
         $errors[] = 'Your session expired, please try again.';
     } else {
@@ -197,6 +200,28 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $_SESSION['admin_flash'] = rollback_content('games', (int)($_POST['log'] ?? 0)) . '. A backup of the version before the rollback was kept, so you can undo it again.';
                 header('Location: games.php'); exit;
             }
+            if (!empty($_POST['subdraft'])) {
+                // a correction being edited before it's accepted: saved with the submission, not in games.json
+                $cd = admin_correction_draft((int)$_POST['subdraft']);
+                if (!$cd || (string)$cd['sd']['draft']['edit'] !== (string)($_POST['id'] ?? '')) throw new RuntimeException('This correction can\'t be edited anymore (it was accepted or rejected?).');
+                $old = $cd['sd']['draft']['json'];
+                $g = game_from_post($_POST, $old);
+                $g['id'] = $old['id'];
+                $posted = $g;
+                if ($problems = game_problems($g)) throw new RuntimeException(implode(' ', $problems));
+                $cd['sd']['draft']['json'] = $g;
+                // the correction's pictures, as changed in the picture editor
+                $shotOrder = json_decode((string)($_POST['shots_order'] ?? ''), true);
+                if (is_array($shotOrder)) {
+                    $live = all_games()[(string)$g['id']] ?? $old;
+                    $cd['sd']['shots'] = admin_correction_shots($live, $cd['sd'], $shotOrder, $_FILES['shot_files'] ?? null);
+                    unset($cd['sd']['images']);
+                }
+                $cd['sd'] = admin_subfile_details($cd['sd'], $_POST);
+                db()->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($cd['sd'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), (int)$_POST['subdraft']]);
+                $_SESSION['admin_flash'] = 'Saved with submission #' . (int)$_POST['subdraft'] . '. The game on the site changes when you accept the correction.';
+                header('Location: games.php?id=' . urlencode((string)$g['id']) . '&subdraft=' . (int)$_POST['subdraft']); exit;
+            }
             $data = load_content('games');
             $list = &$data['games'];
             $id = (string)($_POST['id'] ?? '');
@@ -279,6 +304,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 }
                 // a draft of a submission: back to the editor with the link to that submission
                 $subBack = (int)($_POST['sub'] ?? 0);
+                if ($subBack && !empty($_POST['subfile'])) {
+                    $sst = db()->prepare("SELECT data FROM submissions WHERE id = ? AND status = 'open'");
+                    $sst->execute([$subBack]);
+                    if ($sdS = json_decode((string)$sst->fetchColumn(), true)) {
+                        db()->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode(admin_subfile_details($sdS, $_POST), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $subBack]);
+                    }
+                }
                 header('Location: games.php?id=' . urlencode($goto) . ($subBack && $goto === $id ? '&sub=' . $subBack : '')); exit;
             }
         } catch (Throwable $e) {
@@ -305,6 +337,15 @@ function admin_games_filtered(array $all, string $q, string $status): array
 $editing = null;
 $isNew = isset($_GET['new']);
 if (isset($_GET['id'])) $editing = $all[(string)$_GET['id']] ?? null;
+// a correction being edited before it's accepted (Admin → a submission → "Edit before accepting")
+$corrDraft = (int)($_POST['subdraft'] ?? $_GET['subdraft'] ?? 0);
+$corrInfo = $corrDraft ? admin_correction_draft($corrDraft) : null;
+if ($corrDraft && (!$corrInfo || (string)$corrInfo['sd']['draft']['edit'] !== (string)($_GET['id'] ?? $_POST['id'] ?? ''))) {
+    $errors[] = 'Submission #' . $corrDraft . ' has no correction to edit anymore (it was accepted or rejected?). This is the game as it is on the site.';
+    $corrDraft = 0;
+    $corrInfo = null;
+}
+if ($corrInfo) $editing = $corrInfo['sd']['draft']['json'];
 if ($posted) $editing = $posted;
 if ($isNew && !$editing) {
     $editing = ['id' => null, 'title' => '', 'author' => [], 'thumbnail' => '', 'shortDescription' => '', 'fullDescription' => '', 'tags' => [],
@@ -339,25 +380,39 @@ if ($editing):
   $draftOf = null;
   $draftFiles = [];
   if (!$isNew && $g['id'] !== null) {
-      $st = db()->query("SELECT id, data FROM submissions WHERE status = 'open' AND kind = 'game'");
+      // the one it was opened from (&sub=…) first, else the newest (an older one can name a deleted draft's id)
+      // only the newest submission (open or done) that names this game counts: older ones had a draft that was deleted
+      $newest = 0;
+      foreach (db()->query("SELECT id, data FROM submissions WHERE kind = 'game' ORDER BY id DESC") as $sr) {
+          if ((string)(json_decode((string)$sr['data'], true)['draft']['game'] ?? '') === (string)$g['id']) { $newest = (int)$sr['id']; break; }
+      }
+      $st = db()->query("SELECT id, data FROM submissions WHERE status = 'open' AND kind = 'game' AND id = " . $newest);
       foreach ($st as $sr) { $sdx = json_decode((string)$sr['data'], true); if ((string)($sdx['draft']['game'] ?? '') === (string)$g['id']) { $draftOf = (int)$sr['id']; $draftFiles = (array)($sdx['files'] ?? []); break; } }
   }
-  if ($draftOf): ?>
+  if (!empty($corrDraft)) { $draftOf = $corrDraft; $draftFiles = (array)($corrInfo['sd']['files'] ?? []); }
+  if (!empty($corrDraft)): ?>
+  <p class="flash">Correction from <strong>submission #<?= (int)$corrDraft ?></strong>, not on the site yet: change what you like and save. Saving keeps it with the submission; game #<?= h((string)$g['id']) ?> on the site changes when you accept the correction. Its pictures and the game files sent with it can be changed here too; builds can't be uploaded. <a href="./?view=submission&amp;id=<?= (int)$corrDraft ?>">Back to the submission to accept it →</a></p>
+<?php elseif ($draftOf): ?>
   <p class="flash">Draft from <strong>submission #<?= $draftOf ?></strong>: change what you like, upload builds and save. It stays hidden until you accept the submission. <a href="./?view=submission&amp;id=<?= $draftOf ?>">Back to the submission to accept it →</a></p>
 <?php foreach ($draftFiles as $f): // the delete buttons of the waiting files (below, in the downloads) belong to these forms ?>
-  <form method="post" action="./" id="subfile-<?= h((string)$f['token']) ?>" hidden><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= $draftOf ?>"><input type="hidden" name="token" value="<?= h((string)$f['token']) ?>"><input type="hidden" name="back" value="games.php?id=<?= h(rawurlencode((string)$g['id'])) ?>"><input type="hidden" name="do" value="sub-file-delete"></form>
+  <form method="post" action="./" id="subfile-<?= h((string)$f['token']) ?>" hidden><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= $draftOf ?>"><input type="hidden" name="token" value="<?= h((string)$f['token']) ?>"><input type="hidden" name="back" value="games.php?id=<?= h(rawurlencode((string)$g['id'])) ?><?= !empty($corrDraft) ? '&amp;subdraft=' . (int)$corrDraft : '' ?>"><input type="hidden" name="do" value="sub-file-delete"></form>
 <?php endforeach ?>
 <?php endif ?>
-  <h2><?= $isNew ? 'New game' : 'Edit game #' . h((string)$g['id']) ?></h2>
+  <h2><?= $isNew ? 'New game' : (!empty($corrDraft) ? 'Correction of game #' . h((string)$g['id']) . ' (submission #' . (int)$corrDraft . ')' : 'Edit game #' . h((string)$g['id'])) ?></h2>
+<?php if (!$isNew && empty($corrDraft) && function_exists('sheet_sync_enabled') && sheet_sync_enabled()): ?>
+  <p class="sheet-compare-link"><a class="button small" href="sheet.php?compare=rows&amp;q=<?= h(urlencode((string)$g['id'])) ?>&amp;empty=1&amp;fresh=1" data-busy="Getting the sheet…">⇄ Compare with the sheet</a>
+    <span class="muted">Every cell of this game's rows in “source” next to what the site has: per difference, take the sheet's value on the site (→), put the site's in the sheet (←), or type your own. Save your changes here first.</span></p>
+<?php endif ?>
 <?php if ($isNew && sheet_sync_enabled()): ?>
   <p class="flash">Is the game already in the Google Sheet? Then <a href="sheet.php?compare=missing">add it from the sheet</a> (games only in the sheet, the newest on top): it keeps the sheet's id and info. Here below, a new game gets the next new id and goes to the bottom of the sheet.</p>
 <?php endif ?>
 
-  <form method="post" enctype="multipart/form-data" class="editor">
+  <form method="post" enctype="multipart/form-data" class="editor" data-pack>
     <input type="hidden" name="csrf" value="<?= h($csrf) ?>">
     <input type="hidden" name="id" value="<?= $isNew ? '' : h((string)$g['id']) ?>">
     <input type="hidden" name="do" value="save">
-<?php if (!empty($draftOf)): ?>    <input type="hidden" name="sub" value="<?= (int)$draftOf ?>">
+<?php if (!empty($corrDraft)): ?>    <input type="hidden" name="subdraft" value="<?= (int)$corrDraft ?>">
+<?php elseif (!empty($draftOf)): ?>    <input type="hidden" name="sub" value="<?= (int)$draftOf ?>">
 <?php endif ?>
 
     <div class="panel">
@@ -447,10 +502,10 @@ if ($editing):
 <?php
       // uploading builds to the archive's file server (inc/filebrowser.php, admin/builds.php)
       require_once __DIR__ . '/../inc/filebrowser.php';
-      $builds = fb_enabled() && !$isNew;
+      $builds = fb_enabled() && empty($corrDraft); // not in a correction that isn't accepted yet (a new game: its builds go up before it's saved)
       $canRemoveBuilds = admin_can_manage_accounts();
 ?>
-      <h3>Downloads &amp; play links<?php if (!$isNew && sheet_sync_enabled()): ?> <a class="button small" href="sheet.php?compare=versions&amp;game=<?= h((string)$g['id']) ?>" data-busy="Getting the sheet…">＋ Add versions from the sheet</a> <a class="button small" href="sheet.php?compare=versions-sheet&amp;game=<?= h((string)$g['id']) ?>" data-busy="Getting the sheet…">⇢ Send missing versions to the sheet</a><?php endif ?></h3>
+      <h3>Downloads &amp; play links<?php if (!$isNew && empty($corrDraft) && sheet_sync_enabled()): ?> <a class="button small" href="sheet.php?compare=versions&amp;game=<?= h((string)$g['id']) ?>" data-busy="Getting the sheet…">＋ Add versions from the sheet</a> <a class="button small" href="sheet.php?compare=versions-sheet&amp;game=<?= h((string)$g['id']) ?>" data-busy="Getting the sheet…">⇢ Send missing versions to the sheet</a><?php endif ?></h3>
       <p class="muted">For a build in the archive, fill in its <strong>build id</strong> (the “archive build id” of the sheet) and leave the link empty: the games.mare.by link and the mirrors are made from it, and the build goes to the sheet. For Flash, a “Play” row with a flash.mare.by link gets the same id.</p>
 <?php if ($builds): ?>
       <p class="muted">“Upload build” puts a file on the archive's file server (<?= h(parse_url(env('FILEBROWSER_URL'), PHP_URL_HOST) ?: '') ?>) with the next free build id and its MD5, and fills in the row. Save the game afterwards. In a row that already has a build id, the upload replaces that build's file (same id and folder; the old file is deleted once the new one is complete). For a new version with its own id, add a row with ＋ first. Only “Remove build” retires a build and its id. Big files go up in pieces; keep this page open until it says done.</p>
@@ -460,12 +515,14 @@ if ($editing):
 <?php if (!empty($draftOf) && $draftFiles): ?>
       <div class="draft-files">
         <h4>Game files sent with submission #<?= (int)$draftOf ?> <span class="muted">(waiting, not in the archive yet)</span></h4>
-        <p class="muted">These get their build ids, and become downloads of this game, when you accept the submission (with “put the game files in the archive” ticked). Download one to check it, or delete it if it shouldn't go in.</p>
+        <p class="muted">These get their build ids, and become downloads of this game, when you accept the submission (with “put the game files in the archive” ticked). Download one to check it, change its platform or version (saved with the game), or delete it if it shouldn't go in.</p>
         <table class="list">
           <tr><th>File</th><th>Size</th><th>Platform</th><th>Version</th><th>MD5</th><th></th></tr>
 <?php foreach ($draftFiles as $f): ?>
           <tr><td><a href="sub-file.php?sub=<?= (int)$draftOf ?>&amp;token=<?= h((string)$f['token']) ?>" title="Download it to check it"><?= h((string)$f['name']) ?></a></td>
-            <td class="nowrap"><?= h(number_format((int)($f['size'] ?? 0) / 1048576, 1)) ?> MB</td><td><?= h(($f['label'] ?? '') !== '' ? $f['label'] : '—') ?></td><td><?= h(($f['version'] ?? '') !== '' ? $f['version'] : '—') ?></td><td><code><?= h((string)($f['md5'] ?? '')) ?></code></td>
+            <td class="nowrap"><?= h(number_format((int)($f['size'] ?? 0) / 1048576, 1)) ?> MB</td>
+            <td><input name="subfile[<?= h((string)$f['token']) ?>][label]" value="<?= h((string)($f['label'] ?? '')) ?>" list="dl-platforms" placeholder="Platform" size="12"></td>
+            <td><input name="subfile[<?= h((string)$f['token']) ?>][version]" value="<?= h((string)($f['version'] ?? '')) ?>" placeholder="Version" size="8"></td><td><code><?= h((string)($f['md5'] ?? '')) ?></code></td>
             <td class="nowrap"><a class="button small" href="sub-file.php?sub=<?= (int)$draftOf ?>&amp;token=<?= h((string)$f['token']) ?>">Download</a>
               <button type="submit" class="small danger" form="subfile-<?= h((string)$f['token']) ?>" data-confirm="Delete <?= h((string)$f['name']) ?> from the waiting folder? (Save your changes to this game first.)">Delete</button></td></tr>
 <?php endforeach ?>
@@ -473,7 +530,12 @@ if ($editing):
       </div>
 <?php endif ?>
       <datalist id="dl-platforms"><?php foreach (GAME_DOWNLOAD_LABELS as $pl): ?><option value="<?= h($pl) ?>"><?php endforeach ?></datalist>
-      <div class="rows" data-rows="dl" data-builds-game="<?= h((string)($g['id'] ?? '')) ?>" data-csrf="<?= h($csrf) ?>">
+      <?= version_sheet_datalists($all) ?>
+      <label class="inline">Order of the versions on the site <select name="versionOrder" title="Per platform, the version list on the game page. A version marked ★ Recommended always comes first."><?php foreach (VERSION_ORDERS as $k => $l): ?><option value="<?= h($k) ?>"<?= (string)($g['versionOrder'] ?? '') === $k ? ' selected' : '' ?>><?= h($l) ?></option><?php endforeach ?></select></label>
+      <p class="muted">Per platform; drag a row by ⠿ to change the order (used by “As ordered in the editor”).</p>
+<?php $gameHints = version_game_hints((array)($g ?? [])); // empty version boxes use the game's info ?>
+      <p class="muted">A box of a version left empty gets the game's info from above when you save (shown as “From the game: …”). The other way round too: what the game is missing it gets from its versions, and every platform and tag of its downloads is added to the game's platforms and tags.</p>
+      <div class="rows" data-rows="dl" data-group-rows=".dlrow" data-group-label="dl_label[]" data-group-empty="No platform yet" data-builds-game="<?= $isNew ? 'new' : h((string)($g['id'] ?? '')) ?>" data-csrf="<?= h($csrf) ?>">
         <?php foreach ($downloads as $d): ?>
         <div class="dlrow">
           <input name="dl_label[]" value="<?= h((string)($d['label'] ?? '')) ?>" placeholder="Platform (pick or type)" list="dl-platforms" title="The platform: pick one from the list (these go to the sheet as they are), or type your own">
@@ -486,13 +548,18 @@ if ($editing):
           <button type="button" class="small" data-remove-row>remove</button>
           <div class="dlrow__meta">
             <select name="dl_status[]" title="Status of this version (the sheet's &quot;status&quot;)"><option value="">Status…</option><?php foreach (VERSION_STATUSES as $k => $l): ?><option value="<?= h($k) ?>"<?= ($d['status'] ?? '') === $k ? ' selected' : '' ?>><?= h($l) ?></option><?php endforeach ?></select>
-            <input name="dl_released[]" value="<?= h((string)($d['released'] ?? '')) ?>" placeholder="Release date" pattern="\d{4}(-\d{2}(-\d{2})?)?" title="Release date of this version: 2019, 2019-05 or 2019-05-01">
+            <input name="dl_released[]" value="<?= h((string)($d['released'] ?? '')) ?>" placeholder="<?= h(isset($gameHints['released']) ? 'From the game: ' . $gameHints['released'] : 'Release date') ?>" pattern="\d{4}(-\d{2}(-\d{2})?)?" title="Release date of this version: 2019, 2019-05 or 2019-05-01">
             <select name="dl_age[]" title="Age restriction of this version"><option value="">Age…</option><?php foreach (array_unique(array_merge(VERSION_AGES, array_filter([(string)($d['age'] ?? '')]))) as $a): ?><option<?= ($d['age'] ?? '') === $a ? ' selected' : '' ?>><?= h($a) ?></option><?php endforeach ?></select>
-            <input name="dl_author[]" value="<?= h(implode(', ', (array)($d['author'] ?? []))) ?>" placeholder="Creator(s) / publisher, comma between" class="url" title="Who made this version (the sheet's &quot;creator(s) \ publisher&quot;)">
+            <select name="dl_arch[]" title="32-bit or 64-bit build (shown beside the download)"><option value="">Bits…</option><?php foreach (DOWNLOAD_ARCHES as $k => $l): ?><option value="<?= $k ?>"<?= (string)($d['arch'] ?? '') === (string)$k ? ' selected' : '' ?>><?= h($l) ?></option><?php endforeach ?></select>
+            <input name="dl_author[]" value="<?= h(implode(', ', (array)($d['author'] ?? []))) ?>" placeholder="<?= h(isset($gameHints['author']) ? 'From the game: ' . mb_strimwidth($gameHints['author'], 0, 50, '…') : 'Creator(s) / publisher, comma between') ?>" class="url" title="Who made this version (the sheet's &quot;creator(s) \ publisher&quot;)">
           </div>
+          <details class="dlrow__more"><summary>All sheet info of this version <span class="muted">(<?= count((array)($d['sheet'] ?? [])) ?> filled)</span></summary>
+            <div class="dlrow__more-fields"><?= version_sheet_inputs(['shotsId' => version_game_folder((array)($g ?? []))] + (array)($d['sheet'] ?? []), 'dl_sx', 'admin', $gameHints) ?></div></details>
           <div class="dlrow__build">
             <input type="hidden" name="dl_md5[]" value="<?= h((string)($d['md5'] ?? '')) ?>">
             <select name="dl_show[]" title="Hidden: the download stays here and in the archive, but isn't shown on the site"><option value="">On the site</option><option value="hidden"<?= !empty($d['hidden']) ? ' selected' : '' ?>>Hidden</option></select>
+            <select name="dl_rec[]" title="Recommended: this version is listed first for its platform and preselected, marked “recommended”. One per platform: marking another one takes it off this one."><option value="">—</option><option value="1"<?= !empty($d['recommended']) ? ' selected' : '' ?>>★ Recommended</option></select>
+            <button type="button" class="small" data-move-row="-1" title="Move up (for “As ordered in the editor”)">↑</button><button type="button" class="small" data-move-row="1" title="Move down">↓</button>
 <?php if ($builds): ?>
             <button type="button" class="small" data-build-upload>⬆ Upload build</button>
 <?php if ($canRemoveBuilds && !empty($bm[1])): ?>
@@ -516,11 +583,16 @@ if ($editing):
           <select name="dl_status[]" title="Status of this version (the sheet's &quot;status&quot;)"><option value="">Status…</option><?php foreach (VERSION_STATUSES as $k => $l): ?><option value="<?= h($k) ?>"><?= h($l) ?></option><?php endforeach ?></select>
           <input name="dl_released[]" placeholder="Release date" pattern="\d{4}(-\d{2}(-\d{2})?)?" title="Release date of this version: 2019, 2019-05 or 2019-05-01">
           <select name="dl_age[]" title="Age restriction of this version"><option value="">Age…</option><?php foreach (VERSION_AGES as $a): ?><option><?= h($a) ?></option><?php endforeach ?></select>
+          <select name="dl_arch[]" title="32-bit or 64-bit build (shown beside the download)"><option value="">Bits…</option><?php foreach (DOWNLOAD_ARCHES as $k => $l): ?><option value="<?= $k ?>"><?= h($l) ?></option><?php endforeach ?></select>
           <input name="dl_author[]" placeholder="Creator(s) / publisher, comma between" class="url" title="Who made this version (the sheet's &quot;creator(s) \ publisher&quot;)">
         </div>
+        <details class="dlrow__more"><summary>All sheet info of this version</summary>
+          <div class="dlrow__more-fields"><?= version_sheet_inputs(['shotsId' => version_game_folder((array)($g ?? []))], 'dl_sx', 'admin', $gameHints) ?></div></details>
         <div class="dlrow__build">
           <input type="hidden" name="dl_md5[]" value="">
           <select name="dl_show[]" title="Hidden: the download stays here and in the archive, but isn't shown on the site"><option value="">On the site</option><option value="hidden">Hidden</option></select>
+            <select name="dl_rec[]" title="Recommended: this version is listed first for its platform and preselected, marked “recommended”. One per platform: marking another one takes it off this one."><option value="">—</option><option value="1">★ Recommended</option></select>
+            <button type="button" class="small" data-move-row="-1" title="Move up (for “As ordered in the editor”)">↑</button><button type="button" class="small" data-move-row="1" title="Move down">↓</button>
 <?php if ($builds): ?>
           <button type="button" class="small" data-build-upload>⬆ Upload build</button>
 <?php endif ?>
@@ -543,8 +615,13 @@ if ($editing):
 
     <div class="panel" id="pictures">
       <h3>Pictures &amp; videos</h3>
+<?php if (!empty($corrDraft)): ?>
+      <p class="muted">These are the pictures the game gets with this correction (new ones from the sender included): remove the ones you don't want, change the order or the cover, crop, or add your own. Saved with the submission; the game's pictures change when you accept it.</p>
+<?php endif ?>
       <?php
-        $tiles = array_map(fn($p) => ['path' => $p, 'managed' => shot_parts($p) !== null], game_shots($g));
+        $tiles = !empty($corrDraft)
+          ? admin_correction_tiles(all_games()[(string)$g['id']] ?? $g, $corrInfo['sd'])
+          : array_map(fn($p) => ['path' => $p, 'managed' => shot_parts($p) !== null], game_shots($g));
         $users = shot_folder_users($all);
         $target = $isNew ? null : shot_target_folder($g, $users);
         $own = null;
@@ -567,8 +644,8 @@ if ($editing):
     </div>
 
     <div class="savebar">
-      <button class="primary"><?= $isNew ? 'Add game' : 'Save changes' ?></button>
-      <?php if (!$isNew): ?><button class="primary" name="next" value="1">Save &amp; next game →</button><?php endif ?>
+      <button class="primary"><?= $isNew ? 'Add game' : (!empty($corrDraft) ? 'Save with the submission' : 'Save changes') ?></button>
+      <?php if (!$isNew && empty($corrDraft)): ?><button class="primary" name="next" value="1">Save &amp; next game →</button><?php endif ?>
       <a href="games.php">Cancel</a>
       <span class="savebar__nav">
         <?php if ($prevId !== null): ?><a href="games.php?id=<?= h(urlencode($prevId)) ?>">← Previous game</a><?php endif ?>
@@ -577,7 +654,7 @@ if ($editing):
     </div>
   </form>
 
-<?php if (!$isNew): ?>
+<?php if (!$isNew && empty($corrDraft)): ?>
   <details class="panel">
     <summary><strong>Edit as JSON</strong> <span class="muted">for anything the form doesn't cover</span></summary>
     <form method="post" class="stack">
@@ -732,7 +809,9 @@ if ($editing):
   <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=31"></script>
+<script src="admin.js?v=40"></script>
+<script src="/js/row-groups.js?v=3"></script>
+<script src="/js/multi-list.js?v=1"></script>
 <script src="/js/shot-editor.js?v=1"></script>
 <script src="screenshots.js?v=3"></script>
 </body></html>

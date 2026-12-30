@@ -421,6 +421,25 @@ function db(): PDO
             created_at INTEGER NOT NULL,
             last_login INTEGER
         );
+        -- downloads per build (download_build_key(): "g:<archive build id>", "m:<mod build>", "u:<link>"):
+        -- once per visitor, build and day. A game's downloads are those of all its builds together.
+        CREATE TABLE IF NOT EXISTS build_clicks (
+            game_id TEXT NOT NULL,
+            build TEXT NOT NULL,
+            visitor TEXT NOT NULL,
+            day INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (game_id, build, visitor, day)
+        );
+        -- downloads from before the site counted them itself: the archive's count of each build, taken over
+        -- once (build_baselines()); the clicks are added to it. The row with game_id '' marks when.
+        CREATE TABLE IF NOT EXISTS build_baseline (
+            game_id TEXT NOT NULL,
+            build TEXT NOT NULL,
+            n INTEGER NOT NULL,
+            at INTEGER NOT NULL,
+            PRIMARY KEY (game_id, build)
+        );
         CREATE TABLE IF NOT EXISTS game_clicks (
             game_id TEXT NOT NULL,
             kind TEXT NOT NULL CHECK (kind IN ('download', 'play')),
@@ -755,13 +774,17 @@ function community_summary(string $gameId): array
         $cl = $pdo->prepare('SELECT kind, COUNT(*) FROM game_clicks WHERE game_id = ? GROUP BY kind');
         $cl->execute([$gameId]);
         $clicks = $cl->fetchAll(PDO::FETCH_KEY_PAIR);
+        $bc = $pdo->prepare('SELECT COUNT(*) FROM build_clicks WHERE game_id = ?');
+        $bc->execute([$gameId]);
         $r = $pdo->prepare("SELECT COUNT(*) AS n, AVG(rating) AS avg FROM posts WHERE game_id = ? AND kind = 'review' AND hidden = 0");
         $r->execute([$gameId]);
         $row = $r->fetch() ?: ['n' => 0, 'avg' => null];
         return [
             'likes' => (int)$likes->fetchColumn(),
             'bookmarks' => (int)$bm->fetchColumn(), // members' bookmarks (others are only in their browser)
-            'downloads' => (int)($clicks['download'] ?? 0),  // clicks on a download link (once per visitor per day)
+            // all its builds' downloads (once per visitor, build and day) on top of the archive's count from before
+            // (build_baselines()): the same as its builds' counts together. (The old clicks per game don't count.)
+            'downloads' => (int)$bc->fetchColumn() + (download_baselines()[$gameId] ?? 0),
             'plays' => (int)($clicks['play'] ?? 0),          // clicks on a "Play" (browser) link
             'reviews' => (int)$row['n'],
             'rating' => $row['avg'] !== null ? round((float)$row['avg'], 1) : null,
@@ -802,3 +825,177 @@ function all_bounties(): array
     return $cache;
 }
 
+// everything the Google Sheet has about one version of a game (its download): inc/version_fields.php
+require_once __DIR__ . '/version_fields.php';
+
+/**
+ * Forms with many rows (a game with 40+ downloads) send their list fields (name[] …) packed in one field
+ * "_packed" (JSON: name => [values], made by the page's script), because PHP drops every field after
+ * max_input_vars (usually 1000) without a word. This puts them back in $_POST as if sent one by one.
+ */
+function post_unpack(): void
+{
+    if (!isset($_POST['_packed']) || !is_string($_POST['_packed'])) return;
+    $packed = json_decode($_POST['_packed'], true);
+    unset($_POST['_packed']);
+    if (!is_array($packed)) return;
+    foreach ($packed as $name => $values) {
+        if (!is_string($name) || !preg_match('/^([^\[\]]+)((?:\[[^\[\]]*\])*)$/', $name, $m)) continue;
+        preg_match_all('/\[([^\[\]]*)\]/', $m[2], $parts);
+        foreach ((array)$values as $value) {
+            if (!is_scalar($value)) continue;
+            $ref = &$_POST[$m[1]];
+            foreach ($parts[1] as $part) {
+                if (!is_array($ref)) $ref = [];
+                if ($part === '') { $ref[] = null; end($ref); $ref = &$ref[key($ref)]; }
+                else $ref = &$ref[$part];
+            }
+            $ref = (string)$value;
+            unset($ref);
+        }
+    }
+}
+
+/**
+ * Safety net: PHP silently drops every form field after max_input_vars (usually 1000). If a form arrives with
+ * that many fields (the packing above didn't happen, e.g. no JavaScript), some are probably missing: refuse it
+ * instead of saving half the data.
+ */
+function post_guard(): void
+{
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || !$_POST) return;
+    $max = (int)ini_get('max_input_vars');
+    if ($max <= 0) return;
+    $count = 0;
+    array_walk_recursive($_POST, function () use (&$count) { $count++; });
+    if ($count < $max) return;
+    $msg = 'This form has more fields than the server takes at once, so some of it would get lost. Nothing was saved. Reload the page (with JavaScript on) and try again.';
+    http_response_code(413);
+    if (str_contains((string)($_SERVER['SCRIPT_NAME'] ?? ''), '/api/') || ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== '') {
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['ok' => false, 'error' => $msg], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    } else {
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<!doctype html><meta charset="utf-8"><title>Not saved</title><p>' . htmlspecialchars($msg) . '</p><p>Use your browser\'s back button to return to the form.</p>';
+    }
+    exit;
+}
+post_guard();
+
+/**
+ * The fixed order of platforms everywhere (download blocks, lists, forms): Windows, Mac, Linux, then the
+ * others as they come, Source code always last (and downloads without a platform after that).
+ * js/main.js and js/row-groups.js have the same (platformRank).
+ */
+function platform_rank(string $label): int
+{
+    $k = mb_strtolower(trim($label));
+    if ($k === '' || $k === 'download') return 100;
+    if (str_starts_with($k, 'win')) return 0;
+    if (str_starts_with($k, 'mac') || str_starts_with($k, 'osx') || $k === 'os x') return 1;
+    if (str_starts_with($k, 'linux')) return 2;
+    if (str_starts_with($k, 'source')) return 99;
+    return 50;
+}
+
+/** A list of platform names in that order (the others keep their own order) */
+function platforms_sorted(array $list): array
+{
+    $list = array_values($list);
+    usort($list, fn($a, $b) => platform_rank((string)$a) <=> platform_rank((string)$b)); // a stable sort
+    return $list;
+}
+
+/**
+ * The build a download is, for counting it: "g:<id>" (an archive build, games.mare.by/<id>; its Flash "Play"
+ * is the same build), "m:<number>" (a mod build, games.mare.by/m/<number>), "u:<link>" (a download elsewhere),
+ * or '' (no link). The same in js/main.js (buildKey).
+ */
+function download_build_key(array $d): string
+{
+    $u = trim((string)($d['url'] ?? ''));
+    if (preg_match('#^(?:https?://)?(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#i', $u, $m)) return 'g:' . $m[1];
+    if (preg_match('#^(?:https?://)?games\.mare\.by/m/(\d+)$#i', $u, $m)) return 'm:' . $m[1];
+    if (preg_match('/^\d+$/', (string)($d['build'] ?? '')) && !empty($d['platforms'])) return 'm:' . $d['build']; // a mod's own build
+    return $u === '' ? '' : 'u:' . mb_substr($u, 0, 300);
+}
+
+/**
+ * Downloads from before the site counted them itself: game (or "m<id>") => build key => the archive's count,
+ * taken over once from the archive's counters (as the site keeps them) the first time this is asked.
+ * From then on the site counts every download of every build itself (build_clicks).
+ */
+function build_baselines(): array
+{
+    static $b = null;
+    if ($b !== null) return $b;
+    $b = [];
+    try {
+        $rows = db()->query('SELECT game_id, build, n FROM build_baseline')->fetchAll(PDO::FETCH_ASSOC);
+        $marked = false;
+        foreach ($rows as $r) if ($r['game_id'] === '') $marked = true;
+        if (!$marked) $rows = download_baseline_take();
+        foreach ($rows as $r) if ($r['game_id'] !== '') $b[(string)$r['game_id']][(string)$r['build']] = (int)$r['n'];
+    } catch (Throwable $e) {
+        error_log('build baselines: ' . $e->getMessage());
+    }
+    return $b;
+}
+
+/** Per game (or "m<id>"): all of its builds' counts from before, together */
+function download_baselines(): array
+{
+    return array_map('array_sum', build_baselines());
+}
+
+/** When the archive's counts were taken over (0: not yet) */
+function download_baseline_at(): int
+{
+    try {
+        return (int)db()->query("SELECT at FROM build_baseline WHERE game_id = ''")->fetchColumn();
+    } catch (Throwable $e) {
+        return 0;
+    }
+}
+
+/** Takes the archive's counts over (once): the rows, or [] when the site has no counts from the archive yet */
+function download_baseline_take(): array
+{
+    require_once __DIR__ . '/archive_counts.php';
+    $counts = ['games' => archive_counts('games'), 'mods' => archive_counts('mods')];
+    if (!$counts['games'] && !$counts['mods']) return []; // not fetched yet: next time
+    $pdo = db();
+    $pdo->beginTransaction();
+    try {
+        // the marker first: when two pages ask at the same moment, only one takes them over
+        $mark = $pdo->prepare("INSERT OR IGNORE INTO build_baseline (game_id, build, n, at) VALUES ('', '', 0, ?)");
+        $mark->execute([time()]);
+        if ($mark->rowCount() === 1) {
+            $ins = $pdo->prepare('INSERT OR IGNORE INTO build_baseline (game_id, build, n, at) VALUES (?, ?, ?, ?)');
+            foreach (archive_build_owners() as $key => $owner) {
+                [$kind, $build] = explode(':', $key, 2);
+                $n = (int)($counts[$kind][$build] ?? 0);
+                if ($n > 0) $ins->execute([(string)$owner, ($kind === 'mods' ? 'm:' : 'g:') . $build, $n, time()]);
+            }
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+    return $pdo->query('SELECT game_id, build, n FROM build_baseline')->fetchAll(PDO::FETCH_ASSOC);
+}
+
+/** A game's (or "m<id>"'s) downloads per build: build key => the count from before + the clicks counted here */
+function build_download_counts(string $gameId): array
+{
+    $out = build_baselines()[$gameId] ?? [];
+    try {
+        $st = db()->prepare('SELECT build, COUNT(*) FROM build_clicks WHERE game_id = ? GROUP BY build');
+        $st->execute([$gameId]);
+        foreach ($st->fetchAll(PDO::FETCH_KEY_PAIR) as $k => $n) $out[(string)$k] = ($out[(string)$k] ?? 0) + (int)$n;
+    } catch (Throwable $e) {
+        error_log('build counts: ' . $e->getMessage());
+    }
+    return $out;
+}

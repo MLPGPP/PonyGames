@@ -187,5 +187,5 @@ if ($editing):
   <p class="muted note-git">Changes go live on the home page right away (with a backup of the old file). Download <a href="?download">posts.json</a> now and then to put it into git.</p>
 <?php endif ?>
 </main>
-<script src="admin.js?v=3"></script>
+<script src="admin.js?v=40"></script>
 </body></html>

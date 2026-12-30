@@ -21,7 +21,7 @@
  *       "gameVersion": "1.20", "requires": "Fabric", "install": "…",
  *       "url": "https://…",                                  // the maker's page
  *       "releaseDate": "2024-05-01", "dateAdded": "2026-12-05",
- *       "downloads": [ {"label": "…", "version": "…", "url": "https://…", "buttonText": "…", "type": "download|web|source", "hidden": true} ],
+ *       "downloads": [ {"label": "…", "version": "…", "url": "https://…", "type": "download|web|source", "hidden": true} ],
  *       "hidden": true                                       // only in the admin
  *     } ]
  *   }
@@ -35,12 +35,15 @@ require_once __DIR__ . '/screenshots.php'; // pictures in sm/<id>/, and the admi
 const MOD_SHOT_FOLDER = 'sm';
 
 /** The whole file: bases and mods */
-function mods_data(): array
+function mods_data(bool $fresh = false): array
 {
     static $data = null;
-    if ($data !== null) return $data;
+    if ($data !== null && !$fresh) return $data; // $fresh: read the file again (after a save in this request)
     $raw = is_file(ROOT . '/data/mods.json') ? json_decode((string)file_get_contents(ROOT . '/data/mods.json'), true) : null;
     $data = ['bases' => (array)($raw['bases'] ?? []), 'mods' => array_values(array_filter((array)($raw['mods'] ?? []), fn($m) => is_array($m) && isset($m['id'])))];
+    // mods have no own button texts (the site's "Download" / "Play" / "Mod page"): an old one isn't used
+    foreach ($data['mods'] as &$mm) foreach ((array)($mm['downloads'] ?? []) as $dk => $dd) if (is_array($dd)) unset($mm['downloads'][$dk]['buttonText']);
+    unset($mm);
     return $data;
 }
 
@@ -145,10 +148,54 @@ function mod_base_box(string $name, array $info, bool $small = false): string
         . '</aside>';
 }
 
+/** For comparing titles: lower case, letters and digits only */
+function mod_title_key(string $t): string
+{
+    return preg_replace('/[^\p{L}\p{N}]+/u', '', mb_strtolower($t));
+}
+
+/** The public pony game with this title (or null) */
+function pony_game_by_title(string $title): ?array
+{
+    static $byTitle = null;
+    if ($byTitle === null) {
+        $byTitle = [];
+        foreach (all_games() as $g) if (!game_hidden($g) && ($k = mod_title_key((string)($g['title'] ?? ''))) !== '') $byTitle[$k] ??= $g;
+    }
+    return $byTitle[mod_title_key($title)] ?? null;
+}
+
+/**
+ * The pony game on this site that a base game is, so its mods and its game page point to each other:
+ * the one chosen in admin → Mods → Games ("0": none), else the public game with the same name. Null: none.
+ */
+function mod_base_game(string $base): ?array
+{
+    $b = (array)(mods_data()['bases'][mod_base_slug($base)] ?? []);
+    $set = (string)($b['game'] ?? '');
+    if ($set === '0') return null;
+    if ($set !== '') return find_public_game($set);
+    return pony_game_by_title($base) ?? (isset($b['name']) ? pony_game_by_title((string)$b['name']) : null);
+}
+
+/** The base game on /mods that is this pony game (with its public mods), or null when it has none */
+function game_mod_base(array $game): ?array
+{
+    foreach (mod_bases() as $b) if ($b['game'] && (string)$b['game']['id'] === (string)$game['id']) return $b;
+    return null;
+}
+
 /** A base game's info from the admin form */
 function mod_base_from_post(array $p, array $old): array
 {
     $b = $old;
+    // the pony game on this site it is: an id, "0" for none, empty to go by its name
+    $pg = trim((string)($p['base_game'] ?? ''));
+    if (preg_match('/^#?(\d+)/', $pg, $mm)) {
+        if ($mm[1] !== '0' && !find_game($mm[1])) throw new RuntimeException('There is no pony game #' . $mm[1] . ' on the site.');
+        $b['game'] = $mm[1];
+    } elseif ($pg === '' || $pg === 'auto') unset($b['game']);
+    else throw new RuntimeException('Pony game on this site: give its id (or 0 for none, empty to go by the name).');
     $name = trim((string)($p['base_name'] ?? ''));
     if ($name !== '') $b['name'] = $name;
     $b['developer'] = trim((string)($p['base_developer'] ?? ''));
@@ -179,7 +226,7 @@ function mod_bases(): array
         $name = trim((string)($m['base'] ?? '')) ?: 'Other games';
         $slug = mod_base_slug($name);
         $bases[$slug] ??= ['name' => (string)($extra[$slug]['name'] ?? $name), 'slug' => $slug, 'mods' => [], 'image' => (string)($extra[$slug]['image'] ?? ''),
-            'info' => mod_base_info($name)];
+            'info' => mod_base_info($name), 'game' => mod_base_game($name)];
         $bases[$slug]['mods'][] = $m;
     }
     foreach ($bases as &$b) {
@@ -251,6 +298,13 @@ const MOD_DISTRIBUTORS = [
     'games.mare.by' => 'Archive',
 ];
 
+/** The mirrors of a mod build in the archive (from its number): [[label, url]] (none for a link elsewhere) */
+function mod_build_mirrors(array $d): array
+{
+    $b = (string)($d['build'] ?? '') !== '' ? (string)$d['build'] : mod_build_from_url((string)($d['url'] ?? ''));
+    return preg_match('/^\d+$/', $b) ? [['label' => 'Scrogne', 'url' => 'https://mlpgames-mods.mariusdavid.fr/' . $b]] : [];
+}
+
 /** The download link of a mod build: its own numbers, in the archive's mods folder (as a game build is games.mare.by/<id>) */
 function mod_build_url(int|string $id): string
 {
@@ -279,7 +333,8 @@ function mod_download_distributor(array $d): string
 
 /** What a download runs on (as in the sheet's "source": windows, linux, OSX…): value => what the site shows */
 /** The platforms a mod download runs on: the same ones as the games */
-const MOD_OS = ['windows' => 'Windows', 'web' => 'Web', 'flash' => 'Flash', 'linux' => 'Linux', 'osx' => 'OSX',
+// in the fixed order of platforms (platform_rank(): Windows, Mac, Linux, the others, Source code last)
+const MOD_OS = ['windows' => 'Windows', 'osx' => 'OSX', 'linux' => 'Linux', 'web' => 'Web', 'flash' => 'Flash',
     'android' => 'Android', 'ios' => 'iOS', 'vr' => 'VR', 'source' => 'Source code'];
 
 /** The platforms of a download: ["windows", "linux"] (the sheet can hold several, comma-separated) */
@@ -300,7 +355,7 @@ function mod_platforms(array $m): array
 {
     $have = [];
     foreach ((array)($m['downloads'] ?? []) as $d) if (empty($d['hidden'])) foreach ((array)($d['platforms'] ?? []) as $o) $have[$o] = true;
-    // in the games' order: Windows, Web, Flash, Linux, OSX, …
+    // in the fixed order: Windows, OSX, Linux, …, Source code
     return array_values(array_intersect_key(MOD_OS, $have));
 }
 
@@ -363,11 +418,12 @@ function mod_from_post(array $p, array $old): array
             $d['build'] = $build;
             if (preg_match('/^[0-9A-F]{32}$/i', $md5 = trim((string)($p['dl_md5'][$i] ?? '')))) $d['md5'] = strtoupper($md5);
         }
-        if (($b = trim((string)($p['dl_button'][$i] ?? ''))) !== '') $d['buttonText'] = $b;
         if (($pf = trim((string)($p['dl_distributor'][$i] ?? ''))) !== '' && $pf !== mod_distributor_of($url)) $d['distributor'] = $pf;
         if ($os = mod_os_list((string)($p['dl_os'][$i] ?? ''))) $d['platforms'] = $os;
         if (in_array($type = (string)($p['dl_type'][$i] ?? ''), ['download', 'web', 'source'], true)) $d['type'] = $type;
         if (($p['dl_show'][$i] ?? '') === 'hidden') $d['hidden'] = true;
+        // this version's own info (status, tags, description…): only what differs from the mod's
+        if ($oi = mod_dl_info_own($m, mod_dl_info_from_post($p, 'dl_mi', $i))) $d['info'] = $oi;
         $downloads[] = $d;
     }
     $m['downloads'] = $downloads;
@@ -437,4 +493,116 @@ function mod_card(array $m): string
         . ($line !== '' ? '<p class="card__author">' . $line . '</p>' : '')
         . (trim((string)($m['shortDescription'] ?? '')) !== '' ? '<p class="card__short-desc">' . h((string)$m['shortDescription']) . '</p>' : '')
         . '<div class="card__tags">' . $tags . '</div></div></article>';
+}
+
+/* ---------------------------------------------------------------------------
+   A mod's download (version) can have its own info, like a game's versions: status, release date,
+   makers, game version, what it requires, tags and a description. Kept in $download['info'] only
+   where it differs from the mod's; empty: the mod's. In the sheet's mods tab these columns are per
+   row (a row's own value, else the mod's); the mod's own value is that of its first row.
+   --------------------------------------------------------------------------- */
+const MOD_DL_FIELDS = [
+    // key => [column in the mods tab, label, kind]
+    'status'          => ['status', 'Status', 'status'],
+    'releaseDate'     => ['release date', 'Released', 'date'],
+    'author'          => ['creator(s)', 'Made by', 'list'],
+    'gameVersion'     => ['game version', 'Game version', 'text'],
+    'requires'        => ['requires', 'Requires', 'text'],
+    'tags'            => ['tags', 'Tags', 'list'],
+    'fullDescription' => ['description', 'About this version', 'textarea'],
+];
+
+/** The mod's own value of a download field, as text (the way the form and the sheet write it) */
+function mod_field_text(array $m, string $k): string
+{
+    return match ($k) {
+        'author' => implode(', ', array_values(array_filter((array)($m['author'] ?? []), 'is_string'))),
+        'tags' => implode(', ', array_map(fn($t) => (string)$t['label'], array_filter((array)($m['tags'] ?? []), fn($t) => is_array($t) && tag_type($t) !== 'warning'))),
+        default => trim(str_replace("\r", '', (string)($m[$k] ?? ''))),
+    };
+}
+
+/** Only known keys, trimmed; lists without empty items; a status the site knows */
+function mod_dl_info_clean(array $in): array
+{
+    $out = [];
+    foreach (MOD_DL_FIELDS as $k => [, , $kind]) {
+        $v = trim(str_replace("\r", '', (string)($in[$k] ?? '')));
+        if ($kind !== 'textarea') $v = preg_replace('/\s+/', ' ', $v);
+        // warning tags (NSFW, Gore…) belong to the whole mod: not a version's own tags
+        if ($kind === 'list') $v = implode(', ', array_values(array_unique(array_filter(array_map('trim', explode(',', $v)),
+            fn($x) => $x !== '' && ($k !== 'tags' || !in_array(mb_strtolower($x), ['nsfw', 'gore', 'suggestive', 'blood'], true))))));
+        if ($kind === 'status') { $v = mb_strtolower($v); if (!isset(MOD_STATUSES[$v])) $v = ''; }
+        if ($v === '' || $v === '?') continue;
+        $out[$k] = mb_substr($v, 0, $kind === 'textarea' ? 5000 : 300);
+    }
+    return $out;
+}
+
+/** A download's own info, without what is the same as the mod's */
+function mod_dl_info_own(array $m, array $info): array
+{
+    $norm = fn(string $k, string $v) => MOD_DL_FIELDS[$k][2] === 'list'
+        ? implode(',', (function ($a) { sort($a); return $a; })(array_map(fn($x) => mb_strtolower(trim($x)), explode(',', $v))))
+        : mb_strtolower(preg_replace('/\s+/u', ' ', trim($v)));
+    $out = [];
+    foreach (mod_dl_info_clean($info) as $k => $v) if ($norm($k, $v) !== $norm($k, mod_field_text($m, $k))) $out[$k] = $v;
+    return $out;
+}
+
+/** The value of a download field: its own, else the mod's */
+function mod_dl_value(array $m, array $d, string $k): string
+{
+    $own = (string)($d['info'][$k] ?? '');
+    return $own !== '' ? $own : mod_field_text($m, $k);
+}
+
+/** A download's own info from a form: <prefix>_<key>[$i] */
+function mod_dl_info_from_post(array $p, string $prefix, int|string $i): array
+{
+    $in = [];
+    foreach (array_keys(MOD_DL_FIELDS) as $k) $in[$k] = (string)($p[$prefix . '_' . $k][$i] ?? '');
+    return mod_dl_info_clean($in);
+}
+
+/**
+ * The boxes of a download's own info (<prefix>_<key>[]), filled with $vals; empty boxes show the mod's
+ * value ($hints: key => text) as their placeholder. $style 'admin' or 'site'.
+ */
+function mod_dl_inputs(array $vals, string $prefix, array $hints, string $style = 'admin'): string
+{
+    $out = '';
+    foreach (MOD_DL_FIELDS as $k => [, $label, $kind]) {
+        $v = (string)($vals[$k] ?? '');
+        $hint = trim((string)($hints[$k] ?? ''));
+        $ph = $hint !== '' ? 'From the mod: ' . mb_strimwidth(str_replace("\n", ' ', $hint), 0, 60, '…') : match ($kind) {
+            'date' => 'yyyy-mm-dd or a year', 'list' => 'Comma between', 'textarea' => 'What is new or different in this version', default => $label };
+        $name = h($prefix . '_' . $k) . '[]';
+        if ($kind === 'status') {
+            $box = '<select name="' . $name . '"><option value="">' . h($hint !== '' ? 'From the mod: ' . (MOD_STATUSES[$hint] ?? $hint) : 'Status…') . '</option>';
+            foreach (MOD_STATUSES as $sk => $sl) $box .= '<option value="' . h($sk) . '"' . ($v === $sk ? ' selected' : '') . '>' . h($sl) . '</option>';
+            $box .= '</select>';
+        } elseif ($kind === 'textarea') {
+            $box = '<textarea name="' . $name . '" rows="2" maxlength="5000" placeholder="' . h($ph) . '">' . h($v) . '</textarea>';
+        } else {
+            $box = '<input name="' . $name . '" value="' . h($v) . '" placeholder="' . h($ph) . '" maxlength="300" autocomplete="off">';
+        }
+        $wide = $kind === 'textarea' ? ' class="' . ($style === 'admin' ? 'span2' : 'post-form__field link-row__wide') . '"' : ($style === 'site' ? ' class="post-form__field"' : '');
+        $out .= '<label' . $wide . '><span>' . h($label) . '</span>' . $box . '</label>';
+    }
+    return $out;
+}
+
+/** What the mod page shows of a download's own info: [[label, text]] (only what differs from the mod) */
+function mod_dl_display(array $m, array $d): array
+{
+    $out = [];
+    foreach (MOD_DL_FIELDS as $k => [, $label]) {
+        $v = (string)($d['info'][$k] ?? '');
+        if ($v === '') continue;
+        if ($k === 'status') $v = MOD_STATUSES[$v] ?? $v;
+        if ($k === 'releaseDate') $v = release_text($v) ?: $v;
+        $out[] = [$k === 'fullDescription' ? 'About this version' : $label, $v];
+    }
+    return $out;
 }

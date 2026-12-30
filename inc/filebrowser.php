@@ -434,13 +434,25 @@ function fb_delete(string $path, ?string $source = null): void
     if ($code !== 200 && !fb_missing($code, $res)) throw fb_error('Could not delete ' . $path, $code, $res);
 }
 
-/** Moves a build to the trash (the same id in there gets the time added) */
-function fb_trash_build(int $build): string
+/**
+ * Moves a build to the trash (the same id in there gets the time added). A game build's copy in the
+ * Flash folder goes along, to the Flash folder's trash under the same name ($flashTrash: where, or '').
+ */
+function fb_trash_build(int $build, ?string &$flashTrash = null): string
 {
+    $flashTrash = '';
     try { fb_make_folder(fb_trash_path()); } catch (Throwable $e) { /* already there */ }
     $to = fb_trash_path() . '/' . $build;
     if (in_array($build, fb_numbered_folders(fb_trash_path()), true)) $to .= '-' . gmdate('YmdHis');
     fb_move(fb_builds_path() . '/' . $build, $to);
+    if (fb_collection() === 'games') {
+        try {
+            $flashTrash = fb_flash_trash($build, basename($to));
+            if ($flashTrash !== '' && function_exists('archive_flash_mark')) archive_flash_mark((string)$build, false);
+        } catch (Throwable $e) {
+            error_log('flash trash ' . $build . ': ' . $e->getMessage());
+        }
+    }
     return $to;
 }
 
@@ -532,15 +544,54 @@ function fb_flash_has(int $build): bool
     return false;
 }
 
-/** Moves a build's Flash copy to the Flash folder's trash; returns where (or '' when it has none) */
-function fb_flash_trash(int $build): string
+/**
+ * Moves a build's Flash copy to the Flash folder's trash, as $name (the name its build got in the builds
+ * trash, so putting back and deleting for good find it); returns where (or '' when it has none)
+ */
+function fb_flash_trash(int $build, string $name = ''): string
 {
     if (!fb_flash_enabled() || !fb_flash_has($build)) return '';
-    $trash = fb_flash_path() . '/_removed';
+    $trash = fb_flash_trash_path();
     try { fb_make_folder($trash, fb_flash_source()); } catch (Throwable $e) { /* already there */ }
-    $to = $trash . '/' . $build . '-' . gmdate('YmdHis');
+    $name = $name !== '' ? basename($name) : $build . '-' . gmdate('YmdHis');
+    if (in_array($name, fb_flash_trash_names(), true)) $name .= '-' . gmdate('YmdHis');
+    $to = $trash . '/' . $name;
     fb_move(fb_flash_path() . '/' . $build, $to, fb_flash_source());
     return $to;
+}
+
+function fb_flash_trash_path(): string
+{
+    return fb_flash_path() . '/_removed';
+}
+
+/** The folder names in the Flash folder's trash */
+function fb_flash_trash_names(): array
+{
+    if (!fb_flash_enabled()) return [];
+    [$code, $res] = fb_call('GET', '/api/resources/items', ['source' => fb_flash_source(), 'path' => fb_flash_trash_path() . '/', 'only' => 'folders'], null, [], 30);
+    if (fb_missing($code, $res)) return [];
+    if ($code !== 200 || !is_array($res)) throw fb_error('Could not list the Flash folder\'s trash', $code, $res);
+    $names = $res['folders'] ?? array_column((array)($res['items'] ?? []), 'name');
+    return array_values(array_map(fn($n) => is_array($n) ? (string)($n['name'] ?? '') : (string)$n, (array)$names));
+}
+
+/** A build put back from the trash (its trash folder $folder): its Flash copy, if it has one there, goes back too */
+function fb_flash_restore(string $folder, int $build): bool
+{
+    $folder = basename($folder);
+    if (!fb_flash_enabled() || !in_array($folder, fb_flash_trash_names(), true) || fb_flash_has($build)) return false;
+    fb_move(fb_flash_trash_path() . '/' . $folder, fb_flash_path() . '/' . $build, fb_flash_source());
+    if (function_exists('archive_flash_mark')) archive_flash_mark((string)$build);
+    return true;
+}
+
+/** A build deleted for good from the trash (its trash folder $folder): its Flash copy there goes too */
+function fb_flash_trash_delete(string $folder): void
+{
+    $folder = basename($folder);
+    if ($folder === '' || $folder === '.' || $folder === '..' || !fb_flash_enabled()) return;
+    fb_delete(fb_flash_trash_path() . '/' . $folder, fb_flash_source()); // not there: fine
 }
 
 /** The size of one upload piece: below PHP's (post_max_size, memory_limit) and nginx's usual limits */

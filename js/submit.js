@@ -20,20 +20,62 @@
   engineSel.addEventListener("change", syncEngine);
 
   /* ---------- links ---------- */
+  // the archive builds' file names in place of "File in the pony game archive" (api/build-names.php)
+  async function fillArchiveNames(kind) {
+    const tags = Array.from(rowsEl.querySelectorAll(".link-row__archived[data-build]"));
+    if (!tags.length) return;
+    try {
+      const res = await fetch(`/api/build-names.php?${kind}=${[...new Set(tags.map((t) => t.dataset.build))].join(",")}`);
+      const files = res.ok ? (await res.json()).files || {} : {};
+      const mb = (n) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);
+      tags.forEach((t) => {
+        const f = files[t.dataset.build];
+        if (!f) return;
+        // a long name is cut short, the size always shows
+        t.textContent = "";
+        const nm = document.createElement("span");
+        nm.className = "link-row__archived-name";
+        nm.textContent = `📦 ${f.name}`;
+        t.appendChild(nm);
+        if (f.size) { const sz = document.createElement("span"); sz.className = "link-row__archived-size"; sz.textContent = mb(f.size); t.appendChild(sz); }
+        t.title = `${f.name} (in the pony game archive)`;
+      });
+    } catch { /* keeps the plain text */ }
+  }
+
   function addLink(link) {
     const row = rowTpl.content.firstElementChild.cloneNode(true);
     if (link) {
       row.querySelector("select").value = link.type || "download";
       row.querySelector("[name='link_url[]']").value = link.url || "";
       row.querySelector("[name='link_label[]']").value = link.label || "";
+      const rec = row.querySelector("[name='link_rec[]']");
+      if (rec) { rec.value = link.recommended ? "1" : ""; row.querySelector("[data-rec]").checked = !!link.recommended; }
       const ver = row.querySelector("[name='link_version[]']");
       if (ver) ver.value = link.version || "";
-      ["status", "released", "age", "author"].forEach((k) => {
+      ["status", "released", "age", "author", "arch"].forEach((k) => {
         const el = row.querySelector(`[name='link_${k}[]']`);
         if (!el || !link[k]) return;
         if (el.tagName === "SELECT" && !Array.from(el.options).some((o) => o.value === link[k])) el.add(new Option(link[k], link[k]));
         el.value = link[k];
       });
+      // the rest the archive's sheet keeps about the version (link_sx_<key>[])
+      Object.keys(link.sheet || {}).forEach((k) => {
+        const el = row.querySelector(`[name='link_sx_${k}[]']`);
+        if (el) el.value = link.sheet[k];
+      });
+    }
+    // a build in the pony game archive: its address (and archive number) isn't for visitors, it stays as it is
+    const archived = link && /^https?:\/\/(?:games\.mare\.by\/(?:m\/)?|flash\.mare\.by\/g\?id=)(\d+)\/?$/i.exec(link.url || "");
+    if (archived) {
+      const box = row.querySelector(".link-row__url");
+      box.hidden = true;
+      const tag = document.createElement("span");
+      tag.className = "link-row__archived";
+      tag.textContent = "📦 File in the pony game archive";
+      tag.dataset.build = archived[1];
+      box.after(tag);
+      row.classList.add("link-row--archived");
     }
     syncLinkMore(row);
     rowsEl.appendChild(row);
@@ -44,13 +86,34 @@
     const more = row.querySelector("[data-link-more]");
     if (!more) return;
     const type = row.querySelector("[name='link_type[]']").value;
+    row.dataset.kind = type; // ⬆ Upload only for what can be downloaded or played (css)
     more.hidden = !["download", "play", "source"].includes(type);
     const val = (k) => (row.querySelector(`[name='link_${k}[]']`) || {}).value || "";
     const st = row.querySelector("[name='link_status[]']");
-    const parts = [st && st.value ? st.selectedOptions[0].textContent : "", val("released"), val("age"), val("author") ? `by ${val("author")}` : ""].filter(Boolean);
+    const parts = [val("rec") === "1" ? "★ recommended" : "", val("arch") ? `${val("arch")}-bit` : "", st && st.value ? st.selectedOptions[0].textContent : "", val("released"), val("age"), val("author") ? `by ${val("author")}` : ""].filter(Boolean);
     more.querySelector("[data-link-more-sum]").textContent = parts.length ? ` · ${parts.join(" · ")}` : "";
   }
-  rowsEl.addEventListener("change", (e) => { const row = e.target.closest(".link-row"); if (row) syncLinkMore(row); });
+  rowsEl.addEventListener("change", (e) => {
+    const row = e.target.closest(".link-row");
+    if (!row) return;
+    // the ★ box fills the hidden field that goes with this row (link_rec[])
+    if (e.target.matches("[data-rec]")) {
+      row.querySelector("[name='link_rec[]']").value = e.target.checked ? "1" : "";
+      // one recommended version per platform: the others of this platform lose it
+      if (e.target.checked) {
+        const plat = row.querySelector("[name='link_label[]']").value.trim().toLowerCase();
+        rowsEl.querySelectorAll(".link-row").forEach((r) => {
+          if (r === row || r.querySelector("[name='link_label[]']").value.trim().toLowerCase() !== plat) return;
+          const box = r.querySelector("[data-rec]");
+          if (!box || !box.checked) return;
+          box.checked = false;
+          r.querySelector("[name='link_rec[]']").value = "";
+          syncLinkMore(r);
+        });
+      }
+    }
+    syncLinkMore(row);
+  });
   rowsEl.addEventListener("input", (e) => { const row = e.target.closest(".link-row"); if (row) syncLinkMore(row); });
   document.getElementById("add-link").addEventListener("click", () => {
     addLink().querySelector("[name='link_url[]']").focus();
@@ -59,7 +122,7 @@
     const rm = e.target.closest(".link-row__remove");
     if (!rm) return;
     rm.closest(".link-row").remove();
-    if (!rowsEl.children.length) addLink();
+    if (!rowsEl.querySelector(".link-row")) addLink();
   });
 
   // upcoming games don't need a link yet
@@ -145,6 +208,9 @@
         released: d.released || "",
         age: d.age || "",
         author: (Array.isArray(d.author) ? d.author : d.author ? [d.author] : []).join(", "),
+        sheet: d.sheet && typeof d.sheet === "object" ? d.sheet : {},
+        recommended: !!d.recommended,
+        arch: d.arch === "32" || d.arch === "64" ? d.arch : "",
       });
     });
     (g.socials || []).forEach((s) => s.url && out.push({ type: "social", label: s.label || "", url: s.url }));
@@ -172,10 +238,13 @@
     setChecks("warnings", tagsOf(g, "warning"));
     setChecks("characters", (g.characters || []).filter((c) => c !== "Unknown"));
     form.elements.fullDescription.value = g.fullDescription || "";
+    if (form.elements.shortDescription) form.elements.shortDescription.value = ownShort(g); // the game's own short description
     if (form.elements.videos) form.elements.videos.value = (g.videos || []).join("\n");
+    if (form.elements.versionOrder) form.elements.versionOrder.value = g.versionOrder || "";
     rowsEl.innerHTML = "";
     const links = linksOf(g);
     (links.length ? links : [null]).forEach(addLink);
+    fillArchiveNames("builds");
     const authors = (Array.isArray(g.author) ? g.author : [g.author]).filter(Boolean).join(" & ");
     document.getElementById("picked-game").innerHTML = `
       <img class="picked-game__thumb" src="${escapeHtml(g.thumbnail || "")}" alt="" />
@@ -196,6 +265,19 @@
         if (note) note.hidden = !(d.pending || []).includes(String(g.id));
       });
     }
+  }
+
+
+  // the short description someone wrote ('' when it's the one made from the start of the description),
+  // the same as game_own_short_description() in inc/content.php
+  function ownShort(g) {
+    const norm = (x) => String(x || "").replace(/\s+/g, " ").trim();
+    const s = String(g.shortDescription || "").trim();
+    if (!s) return "";
+    const start = norm(s.replace(/(\.\.\.|…)$/, ""));
+    const full = norm(g.fullDescription);
+    if (!start || (full && full.startsWith(start))) return "";
+    return s;
   }
 
   function initPicker() {
@@ -256,6 +338,8 @@
 
   if (mode === "fix") initPicker();
   else {
+    // a new game starts with a row for its website / author page and one for a download
+    addLink({ type: "page", url: "" });
     addLink();
     startEditor([]);
   }
@@ -267,7 +351,8 @@
     e.preventDefault();
     markField(null);
     const f = form.elements;
-    const hasLink = Array.from(form.querySelectorAll("[name='link_url[]']")).some((i) => i.value.trim());
+    // a link, or an uploaded file
+    const hasLink = Array.from(form.querySelectorAll("[name='link_url[]'], [name='build_token[]'], [name='link_file[]']")).some((i) => i.value.trim());
     const fail = (text, field) => {
       showMsg(text, "error");
       markField(field);
@@ -279,7 +364,7 @@
     }
     if (mode === "new") {
       if (!f.fullDescription.value.trim() && !(f.shortDescription?.value || "").trim()) return fail("Please tell us a bit about the game.", "fullDescription");
-      if (f.status.value !== "Upcoming" && !hasLink) return fail("Please add at least one link where the game can be found.", "links");
+      if (f.status.value !== "Upcoming" && !hasLink) return fail("Please add a link where the game can be found, or upload its files.", "links");
     }
     const bad = Array.from(form.querySelectorAll("[name='link_url[]']")).find((i) => i.value.trim() && !/^https?:\/\/\S+\.\S+$/i.test(i.value.trim()));
     if (bad) {
@@ -294,6 +379,7 @@
       return;
     }
     const data = new FormData(form);
+    if (window.ponyPackRows) window.ponyPackRows(data);
     let uploading = false;
     if (editor && (mode === "new" || editor.isChanged())) {
       if (mode === "fix" && !editor.count()) return fail("Please keep at least one picture.", "images");

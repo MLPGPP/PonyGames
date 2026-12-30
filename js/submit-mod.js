@@ -17,15 +17,66 @@
   const rowTpl = document.getElementById("link-row");
 
   /* ---------- links ---------- */
+  // what a download runs on (inc/mods.php MOD_OS)
+  const OS_NAMES = { windows: "Windows", web: "Web", flash: "Flash", linux: "Linux", osx: "OSX", android: "Android", ios: "iOS", vr: "VR", source: "Source code" };
   function addLink(link) {
     const row = rowTpl.content.firstElementChild.cloneNode(true);
     if (link) {
       row.querySelector("select").value = link.type || "download";
       row.querySelector("[name='link_url[]']").value = link.url || "";
       row.querySelector("[name='link_label[]']").value = link.label || "";
+      const ver = row.querySelector("[name='link_version[]']");
+      if (ver) ver.value = link.version || "";
+      // the version's own info (status, tags, description…)
+      Object.entries(link.info || {}).forEach(([k, val]) => {
+        const box = row.querySelector(`[name='link_mi_${k}[]']`);
+        if (box) { box.value = val; row.querySelector("[data-link-more]").open = true; }
+      });
+      const os = row.querySelector("[name='link_os[]']");
+      if (os && (link.platforms || []).length) {
+        os.value = link.platforms.map((k) => OS_NAMES[k] || k).join(", ");
+        row.querySelector("[data-link-more]").open = true;
+      }
+      // a build in the pony game archive: its address (and archive number) isn't for visitors, it stays as it is
+      const archived = /^https?:\/\/games\.mare\.by\/m\/(\d+)\/?$/i.exec(link.url || "");
+      if (archived) {
+        const box = row.querySelector(".link-row__url");
+        box.hidden = true;
+        const tag = document.createElement("span");
+        tag.className = "link-row__archived";
+        tag.textContent = "📦 File in the pony game archive";
+        tag.dataset.build = archived[1];
+        box.after(tag);
+      }
     }
+    row.dataset.kind = row.querySelector("select").value; // a mod page link has no ⬆ File (css)
     rowsEl.appendChild(row);
     return row;
+  }
+  rowsEl.addEventListener("change", (e) => {
+    if (e.target.matches("[name='link_type[]']")) e.target.closest(".link-row").dataset.kind = e.target.value;
+  });
+  // the archive builds' file names in place of "File in the pony game archive" (api/build-names.php)
+  async function fillArchiveNames(kind) {
+    const tags = Array.from(rowsEl.querySelectorAll(".link-row__archived[data-build]"));
+    if (!tags.length) return;
+    try {
+      const res = await fetch(`/api/build-names.php?${kind}=${[...new Set(tags.map((t) => t.dataset.build))].join(",")}`);
+      const files = res.ok ? (await res.json()).files || {} : {};
+      const mb = (n) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);
+      tags.forEach((t) => {
+        const f = files[t.dataset.build];
+        if (!f) return;
+        // a long name is cut short, the size always shows
+        t.textContent = "";
+        const nm = document.createElement("span");
+        nm.className = "link-row__archived-name";
+        nm.textContent = `📦 ${f.name}`;
+        t.appendChild(nm);
+        if (f.size) { const sz = document.createElement("span"); sz.className = "link-row__archived-size"; sz.textContent = mb(f.size); t.appendChild(sz); }
+        t.title = `${f.name} (in the pony game archive)`;
+      });
+    } catch { /* keeps the plain text */ }
   }
   document.getElementById("add-link").addEventListener("click", () => {
     addLink().querySelector("[name='link_url[]']").focus();
@@ -34,7 +85,7 @@
     const rm = e.target.closest(".link-row__remove");
     if (!rm) return;
     rm.closest(".link-row").remove();
-    if (!rowsEl.children.length) addLink();
+    if (!rowsEl.querySelector(".link-row")) addLink();
   });
   const linksHint = form.querySelector("[data-links-required]");
   if (linksHint) linksHint.hidden = fix;
@@ -103,6 +154,7 @@
     f.videos.value = (v.videos || []).join("\n");
     rowsEl.innerHTML = "";
     ((v.links || []).length ? v.links : [null]).forEach(addLink);
+    fillArchiveNames("mods");
     document.getElementById("picked-mod").innerHTML = `
       <img class="picked-game__thumb" src="${escapeHtml(m.image || "")}" alt="" />
       <div class="picked-game__text">
@@ -170,7 +222,8 @@
       showMsg(text, "error");
       markField(field);
     };
-    const hasLink = Array.from(form.querySelectorAll("[name='link_url[]']")).some((i) => i.value.trim());
+    // a link, or an uploaded file
+    const hasLink = Array.from(form.querySelectorAll("[name='link_url[]'], [name='build_token[]'], [name='link_file[]']")).some((i) => i.value.trim());
     if (!f.title.value.trim()) return fail("Please fill in the name of the mod.", "title");
     if (!f.base.value.trim()) return fail("Please fill in which game the mod is for.", "base");
     if (f.releaseDate.value && !/^\d{4}(-\d{2}(-\d{2})?)?$/.test(f.releaseDate.value.trim())) {
@@ -178,7 +231,7 @@
     }
     if (!fix) {
       if (!f.fullDescription.value.trim()) return fail("Please tell us a bit about the mod.", "fullDescription");
-      if (!hasLink) return fail("Please add at least one link where the mod can be downloaded.", "links");
+      if (!hasLink) return fail("Please add a link where the mod can be downloaded, or upload its file.", "links");
     }
     const bad = Array.from(form.querySelectorAll("[name='link_url[]']")).find((i) => i.value.trim() && !/^https?:\/\/\S+\.\S+$/i.test(i.value.trim()));
     if (bad) {
@@ -188,7 +241,12 @@
       return;
     }
 
+    if (window.pgBuildsBusy && window.pgBuildsBusy()) {
+      showMsg("Your mod files are still uploading: send the form when they're done.", "error");
+      return;
+    }
     const data = new FormData(form);
+    if (window.ponyPackRows) window.ponyPackRows(data);
     let uploading = false;
     if (editor && (!fix || editor.isChanged())) {
       if (fix && !editor.count()) return fail("Please keep at least one picture.", "images");

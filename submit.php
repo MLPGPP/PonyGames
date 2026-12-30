@@ -183,23 +183,52 @@ render_page_start(
       </section>
 
       <section class="submit-card" id="links-card">
-        <h2 class="submit-card__title">Links</h2>
-        <p class="submit-card__text">Where can people download the mod (Modrinth, CurseForge, Nexus…)? <span data-links-required>At least one link, please.</span></p>
-        <div class="link-rows" id="link-rows"></div>
-        <button type="button" class="btn btn--ghost link-rows__add" id="add-link">＋ Add a link</button>
+        <h2 class="submit-card__title">Downloads &amp; links</h2>
+        <p class="submit-card__text">Where can people download the mod (Modrinth, CurseForge, Nexus…)? <span data-links-required>A link or an uploaded file, please.</span></p>
+        <div class="link-rows" id="link-rows" data-group-rows=".link-row" data-group-label=""></div>
+<?php $modUpload = in_array($mode, ['mod', 'modfix'], true) && submit_builds_enabled() && $me && user_verified($me); ?>
+        <div class="link-actions">
+          <button type="button" class="btn btn--ghost link-rows__add" id="add-link">＋ Add a download or link</button>
+          <span class="field-hint"><?php if ($modUpload): ?>In each row: paste a link, <strong>or</strong> use ⬆ File to upload the file itself.<?php elseif (submit_builds_enabled()): ?><a href="/login?next=<?= h(rawurlencode($_SERVER['REQUEST_URI'] ?? '/submit')) ?>">Log in</a><?= $me ? ' and confirm your email address' : '' ?> to upload files instead of sharing a link.<?php endif ?></span>
+        </div>
+<?php if ($modUpload): ?>
+        <div id="build-rows" data-max="<?= SUBMIT_BUILD_MAX_FILES ?>" data-max-bytes="<?= submit_build_max_bytes() ?>" hidden></div>
+        <p class="field-hint">Uploaded files go to a waiting folder first; they get an archive number and a download on the site when a moderator accepts your submission. At most <?= SUBMIT_BUILD_MAX_FILES ?> files, <?= h((string)round(submit_build_max_bytes() / 1073741824, 1)) ?> GB each.</p>
+<?php endif ?>
+        <datalist id="mod-os"><?php foreach (MOD_OS as $osLabel): ?><option value="<?= h($osLabel) ?>"><?php endforeach ?></datalist>
         <template id="link-row">
-          <div class="link-row">
+          <div class="link-row link-row--version">
             <label class="post-form__field link-row__type"><span class="visually-hidden">Kind of link</span>
               <select name="link_type[]">
 <?php foreach (MOD_LINK_TYPES as $val => $label): ?>
                 <option value="<?= h($val) ?>"><?= h($label) ?></option>
 <?php endforeach ?>
               </select></label>
-            <label class="post-form__field link-row__url"><span class="visually-hidden">Web address</span>
-              <input type="url" name="link_url[]" maxlength="500" placeholder="https://…" autocomplete="off"></label>
+            <div class="link-row__url">
+              <label class="post-form__field"><span class="visually-hidden">Web address</span>
+                <input type="url" name="link_url[]" maxlength="500" placeholder="https://…" autocomplete="off"></label>
+<?php if ($modUpload): ?>
+              <label class="btn btn--ghost link-row__upload" title="Upload the file itself instead of a link">⬆ File<input type="file" data-row-upload hidden></label>
+<?php endif ?>
+              <span class="link-row__filename" data-filename hidden></span>
+            </div>
+            <input type="hidden" name="link_file[]" value="">
             <label class="post-form__field link-row__label"><span class="visually-hidden">Label</span>
               <input name="link_label[]" maxlength="40" placeholder="Label, e.g. Fabric 1.20" autocomplete="off"></label>
+            <label class="post-form__field link-row__version"><span class="visually-hidden">Version</span>
+              <input name="link_version[]" maxlength="60" placeholder="Version, e.g. 1.4" autocomplete="off"></label>
             <button type="button" class="link-row__remove" aria-label="Remove this link" title="Remove">×</button>
+            <div class="link-row__status field-hint" data-status aria-live="polite" hidden></div>
+            <details class="link-row__more" data-link-more>
+              <summary>About this download <span class="field-hint">optional</span><span class="link-row__more-sum" data-link-more-sum></span></summary>
+              <div class="link-row__more-fields">
+                <label class="post-form__field"><span>Platforms</span>
+                  <input name="link_os[]" maxlength="120" list="mod-os" data-multi-list="mod-os" placeholder="Pick, comma between" autocomplete="off"></label>
+<?php $modHints = []; if (!empty($editMod)) foreach (array_keys(MOD_DL_FIELDS) as $hk) $modHints[$hk] = mod_field_text($editMod, $hk); ?>
+                <?= mod_dl_inputs([], 'link_mi', $modHints, 'site') ?>
+              </div>
+              <p class="field-hint">Leave a box empty and the mod's info from above is used for this version.</p>
+            </details>
           </div>
         </template>
       </section>
@@ -423,10 +452,21 @@ render_page_start(
       </section>
 
       <section class="submit-card" id="links-card">
-        <h2 class="submit-card__title">Links</h2>
-        <p class="submit-card__text">Where can people play, download or follow the game? <span data-links-required>At least one link, please.</span></p>
-        <div class="link-rows" id="link-rows"></div>
-        <button type="button" class="btn btn--ghost link-rows__add" id="add-link">＋ Add a link</button>
+        <h2 class="submit-card__title">Downloads &amp; links</h2>
+        <p class="submit-card__text">Where can people play, download or follow the game? <span data-links-required>A link or an uploaded file, please.</span></p>
+        <label class="post-form__field link-order"><span class="post-form__label">Order of the versions on the game page</span>
+          <select name="versionOrder"><?php foreach (VERSION_ORDERS as $k => $l): ?><option value="<?= h($k) ?>"><?= h($k === 'manual' ? 'As ordered here (drag by ⠿, top first)' : $l) ?></option><?php endforeach ?></select>
+          <span class="field-hint">A version marked “Recommend” is always listed first.</span></label>
+        <div class="link-rows" id="link-rows" data-group-rows=".link-row" data-group-label="link_label[]" data-group-empty="Other links (no platform)"></div>
+<?php $rowUpload = in_array($mode, ['new', 'fix'], true) && submit_builds_enabled() && $me && user_verified($me); ?>
+        <div class="link-actions">
+          <button type="button" class="btn btn--ghost link-rows__add" id="add-link">＋ Add a download or link</button>
+          <span class="field-hint"><?php if ($rowUpload): ?>In each row: paste a link, <strong>or</strong> use ⬆ File to upload the file itself.<?php elseif (in_array($mode, ['new', 'fix'], true) && submit_builds_enabled()): ?><a href="/login?next=<?= h(rawurlencode($_SERVER['REQUEST_URI'] ?? '/submit')) ?>">Log in</a><?= $me ? ' and confirm your email address' : '' ?> to upload files instead of sharing a link.<?php endif ?></span>
+        </div>
+<?php if ($rowUpload): ?>
+        <div id="build-rows" data-max="<?= SUBMIT_BUILD_MAX_FILES ?>" data-max-bytes="<?= submit_build_max_bytes() ?>" hidden></div>
+        <p class="field-hint">Uploaded files go to a waiting folder first; they get an archive number and a download on the site when a moderator accepts your submission. At most <?= SUBMIT_BUILD_MAX_FILES ?> files, <?= h((string)round(submit_build_max_bytes() / 1073741824, 1)) ?> GB each.</p>
+<?php endif ?>
         <datalist id="link-platforms"><?php foreach (SUBMIT_LINK_PLATFORMS as $pl): ?><option value="<?= h($pl) ?>"><?php endforeach ?></datalist>
         <template id="link-row">
           <div class="link-row link-row--version">
@@ -436,60 +476,31 @@ render_page_start(
                 <option value="<?= h($val) ?>"><?= h($label) ?></option>
 <?php endforeach ?>
               </select></label>
-            <label class="post-form__field link-row__url"><span class="visually-hidden">Web address</span>
-              <input type="url" name="link_url[]" maxlength="500" placeholder="https://…" autocomplete="off"></label>
+            <div class="link-row__url">
+              <label class="post-form__field"><span class="visually-hidden">Web address</span>
+                <input type="url" name="link_url[]" maxlength="500" placeholder="https://…" autocomplete="off"></label>
+<?php if ($rowUpload): ?>
+              <label class="btn btn--ghost link-row__upload" title="Upload the file itself instead of a link">⬆ File<input type="file" data-row-upload hidden></label>
+<?php endif ?>
+              <span class="link-row__filename" data-filename hidden></span>
+            </div>
+            <input type="hidden" name="link_file[]" value="">
             <label class="post-form__field link-row__label"><span class="visually-hidden">Platform or label</span>
               <input name="link_label[]" maxlength="40" placeholder="Platform, e.g. Windows" list="link-platforms" autocomplete="off" title="Pick a platform from the list, or type your own label"></label>
             <label class="post-form__field link-row__version"><span class="visually-hidden">Version</span>
-              <input name="link_version[]" maxlength="30" placeholder="Version, e.g. 1.2" autocomplete="off"></label>
+              <input name="link_version[]" maxlength="60" placeholder="Version, e.g. 1.2" autocomplete="off"></label>
             <button type="button" class="link-row__remove" aria-label="Remove this link" title="Remove">×</button>
+            <div class="link-row__status field-hint" data-status aria-live="polite" hidden></div>
             <details class="link-row__more" data-link-more>
               <summary>About this version <span class="field-hint">optional</span><span class="link-row__more-sum" data-link-more-sum></span></summary>
               <div class="link-row__more-fields">
-                <label class="post-form__field"><span class="post-form__label">Status</span>
-                  <select name="link_status[]"><option value="">—</option><?php foreach (VERSION_STATUSES as $k => $l): ?><option value="<?= h($k) ?>"><?= h($l) ?></option><?php endforeach ?></select></label>
-                <label class="post-form__field"><span class="post-form__label">Release date</span>
-                  <input name="link_released[]" maxlength="10" placeholder="2019-05-01" pattern="\d{4}(-\d{2}(-\d{2})?)?" title="A year (2019), a month (2019-05) or a day (2019-05-01)" autocomplete="off"></label>
-                <label class="post-form__field"><span class="post-form__label">Age restriction</span>
-                  <select name="link_age[]"><option value="">—</option><?php foreach (VERSION_AGES as $a): ?><option><?= h($a) ?></option><?php endforeach ?></select></label>
-                <label class="post-form__field link-row__more-wide"><span class="post-form__label">Creator(s) / publisher</span>
-                  <input name="link_author[]" maxlength="300" placeholder="Who made this version, comma between names" autocomplete="off"></label>
+<?= submit_version_fields('link') ?>
               </div>
             </details>
           </div>
         </template>
+        <?= version_sheet_datalists(array_filter(all_games(), fn($g) => !game_hidden($g))) ?>
       </section>
-
-<?php if (in_array($mode, ['new', 'fix'], true) && submit_builds_enabled()): ?>
-      <section class="submit-card" id="builds-card">
-        <h2 class="submit-card__title">Game files <span class="field-hint">optional</span></h2>
-        <p class="submit-card__text">Got the game's files (a .zip, .exe, .apk, .swf…)? Send them here and we keep them safe in the
-          <a href="https://games.mare.by" target="_blank" rel="noopener">pony game archive</a>. They go to a waiting folder first:
-          only when a moderator accepts your submission do they get an archive number and a download on the site.
-          At most <?= SUBMIT_BUILD_MAX_FILES ?> files, <?= h((string)round(submit_build_max_bytes() / 1073741824, 1)) ?> GB each.</p>
-<?php if (!$me): ?>
-        <p class="submit-card__text"><a href="/login?next=<?= h(rawurlencode($_SERVER['REQUEST_URI'] ?? '/submit')) ?>">Log in</a> to send files (or share a download link above).</p>
-<?php elseif (!user_verified($me)): ?>
-        <p class="submit-card__text">Confirm your email address first, then you can send files here.</p>
-<?php else: ?>
-        <div class="build-rows" id="build-rows" data-max="<?= SUBMIT_BUILD_MAX_FILES ?>" data-max-bytes="<?= submit_build_max_bytes() ?>"></div>
-        <label class="btn btn--ghost build-rows__add">＋ Choose a file
-          <input type="file" id="build-input" hidden></label>
-        <template id="build-row">
-          <div class="build-row">
-            <div class="build-row__file"><strong data-name></strong> <span class="field-hint" data-size></span></div>
-            <label class="post-form__field"><span class="visually-hidden">Platform</span>
-              <input name="build_label[]" maxlength="40" placeholder="Platform, e.g. Windows" list="link-platforms" autocomplete="off"></label>
-            <label class="post-form__field"><span class="visually-hidden">Version</span>
-              <input name="build_version[]" maxlength="30" placeholder="Version, e.g. 1.2" autocomplete="off"></label>
-            <input type="hidden" name="build_token[]" value="">
-            <button type="button" class="link-row__remove" data-remove aria-label="Remove this file" title="Remove">×</button>
-            <div class="build-row__status field-hint" data-status aria-live="polite"></div>
-          </div>
-        </template>
-<?php endif ?>
-      </section>
-<?php endif ?>
 
       <section class="submit-card" id="pictures-card">
         <h2 class="submit-card__title">Pictures &amp; videos</h2>
@@ -553,4 +564,65 @@ render_page_start(
     </section>
   </main>
 <?php
-render_page_end(array_merge(['/js/shot-editor.js', $mode === 'resource' ? '/js/submit-resource.js' : ($isMod ? '/js/submit-mod.js' : '/js/submit.js')], in_array($mode, ['new', 'fix'], true) ? ['/js/submit-builds.js'] : []));
+render_page_end(array_merge(['/js/shot-editor.js'], $mode === 'resource' ? [] : ['/js/row-groups.js', '/js/multi-list.js'], [$mode === 'resource' ? '/js/submit-resource.js' : ($isMod ? '/js/submit-mod.js' : '/js/submit.js')], in_array($mode, ['new', 'fix', 'mod', 'modfix'], true) ? ['/js/submit-builds.js'] : []));
+
+/** The "Game files" / "Mod files" card: files that wait on the file server until a moderator accepts (js/submit-builds.js) */
+/** "Upload a file", next to "Add a link" (its files show in submit_builds_card below); '' when it can't be used */
+function submit_builds_button(?array $me, bool $mod, string $mode): string
+{
+    if (!submit_builds_enabled() || !in_array($mode, ['new', 'fix', 'mod', 'modfix'], true)) return '';
+    if (!$me || !user_verified($me)) return '<a class="btn btn--ghost build-rows__add" href="#builds-card">⬆ Upload a file</a>';
+    return '<label class="btn btn--ghost build-rows__add">⬆ Upload a file<input type="file" id="build-input" hidden></label>';
+}
+
+function submit_builds_card(?array $me, bool $mod): void
+{
+?>
+      <div class="submit-card__part" id="builds-card">
+        <h3 class="submit-card__subtitle">Uploaded files <span class="field-hint">optional</span></h3>
+        <p class="submit-card__text"><?= $mod ? 'Got the mod\'s files (a .jar, .zip, .mcpack…)?' : 'Got the game\'s files (a .zip, .exe, .apk, .swf…)?' ?> Send them here and we keep them safe in the
+          <a href="https://games.mare.by<?= $mod ? '/m/' : '' ?>" target="_blank" rel="noopener">pony game archive</a>. They go to a waiting folder first:
+          only when a moderator accepts your submission do they get an archive number and a download on the site.
+          At most <?= SUBMIT_BUILD_MAX_FILES ?> files, <?= h((string)round(submit_build_max_bytes() / 1073741824, 1)) ?> GB each.</p>
+<?php if (!$me): ?>
+        <p class="submit-card__text"><a href="/login?next=<?= h(rawurlencode($_SERVER['REQUEST_URI'] ?? '/submit')) ?>">Log in</a> to send files (or share a download link above).</p>
+<?php elseif (!user_verified($me)): ?>
+        <p class="submit-card__text">Confirm your email address first, then you can send files here.</p>
+<?php else: ?>
+        <div class="build-rows" id="build-rows" data-max="<?= SUBMIT_BUILD_MAX_FILES ?>" data-max-bytes="<?= submit_build_max_bytes() ?>"></div>
+        <template id="build-row">
+          <div class="build-row">
+            <div class="build-row__file"><strong data-name></strong> <span class="field-hint" data-size></span></div>
+            <label class="post-form__field"><span class="visually-hidden">Platform</span>
+              <input name="build_label[]" maxlength="40" placeholder="Platform, e.g. Windows" list="link-platforms" autocomplete="off"></label>
+            <label class="post-form__field"><span class="visually-hidden">Version</span>
+              <input name="build_version[]" maxlength="60" placeholder="Version, e.g. 1.2" autocomplete="off"></label>
+            <input type="hidden" name="build_token[]" value="">
+            <button type="button" class="link-row__remove" data-remove aria-label="Remove this file" title="Remove">×</button>
+            <div class="build-row__status field-hint" data-status aria-live="polite"></div>
+<?php if (!$mod): ?>
+            <details class="link-row__more build-row__more">
+              <summary>About this version <span class="field-hint">optional</span></summary>
+              <div class="link-row__more-fields"><?= submit_version_fields('build') ?></div>
+            </details>
+<?php endif ?>
+          </div>
+        </template>
+<?php endif ?>
+      </div>
+<?php
+}
+
+/** Everything about one version in the submit form (a link or a sent file): <prefix>_status[], _released[], _age[], _author[] and the sheet's fields */
+function submit_version_fields(string $prefix): string
+{
+    $opt = fn(array $list) => implode('', array_map(fn($k, $l) => '<option value="' . h((string)$k) . '">' . h((string)$l) . '</option>', array_keys($list), $list));
+    return '<p class="field-hint link-row__more-wide">Leave a box empty and the game\'s info from above is used for this version.</p>'
+        . '<label class="link-rec link-row__more-wide" title="A recommended version is listed first for its platform and picked already"><input type="checkbox" data-rec> ★ Recommended version <span class="field-hint">(listed first; one per platform, leave it off for a normal version)</span><input type="hidden" name="' . $prefix . '_rec[]" value=""></label>'
+        . '<label class="post-form__field"><span class="post-form__label">Status</span><select name="' . $prefix . '_status[]"><option value="">Pick from the list</option>' . $opt(VERSION_STATUSES) . '</select></label>'
+        . '<label class="post-form__field"><span class="post-form__label">Release date</span><input name="' . $prefix . '_released[]" maxlength="10" placeholder="2019-05-01" pattern="\\d{4}(-\\d{2}(-\\d{2})?)?" title="A year (2019), a month (2019-05) or a day (2019-05-01)" autocomplete="off"></label>'
+        . '<label class="post-form__field"><span class="post-form__label">32 or 64-bit</span><select name="' . $prefix . '_arch[]"><option value="">Pick from the list</option>' . $opt(DOWNLOAD_ARCHES) . '</select></label>'
+        . '<label class="post-form__field"><span class="post-form__label">Age restriction</span><select name="' . $prefix . '_age[]"><option value="">Pick from the list</option>' . $opt(array_combine(VERSION_AGES, VERSION_AGES)) . '</select></label>'
+        . '<label class="post-form__field link-row__more-wide"><span class="post-form__label">Creator(s) / publisher</span><input name="' . $prefix . '_author[]" maxlength="300" placeholder="Who made this version, comma between names" autocomplete="off"></label>'
+        . version_sheet_inputs([], $prefix . '_sx', 'site');
+}

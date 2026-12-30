@@ -75,7 +75,8 @@ function upload_progress_file(string $token): string
 /** The download link of a build */
 $buildUrl = fn($id) => $mods ? mod_build_url($id) : 'https://games.mare.by/' . $id;
 /** The mod or game an upload is for, as Discord shows it */
-$whose = fn(string $id) => $mods ? 'Mod: ' . ((array_values(array_filter(all_mods(), fn($m) => (string)$m['id'] === $id))[0]['title'] ?? '#' . $id)) : discord_game($id);
+$whose = fn(string $id) => $id === 'new' ? 'A new ' . $kind . ' (not saved yet)' : ($mods ? 'Mod: ' . ((array_values(array_filter(all_mods(), fn($m) => (string)$m['id'] === $id))[0]['title'] ?? '#' . $id)) : discord_game($id));
+
 
 
 try {
@@ -84,7 +85,8 @@ try {
             $gid = (string)($in['game'] ?? '');
             $size = (int)($in['size'] ?? 0);
             $name = fb_file_name((string)($in['name'] ?? ''));
-            if ($mods ? !in_array($gid, array_map(fn($m) => (string)$m['id'], all_mods()), true) : !find_game($gid)) out(['error' => 'Unknown ' . $kind . ' (save a new mod first).'], 400);
+            // "new": the editor of a game or mod that isn't saved yet (the row is filled in; saving it keeps the build)
+            if ($gid !== 'new' && ($mods ? !in_array($gid, array_map(fn($m) => (string)$m['id'], all_mods()), true) : !find_game($gid))) out(['error' => 'Unknown ' . $kind . '.'], 400);
             if ($size <= 0) out(['error' => 'That file is empty.'], 400);
             $replace = (string)($in['build'] ?? '');
             $old = [];
@@ -131,62 +133,81 @@ try {
         case 'status':
             // a piece whose answer didn't come back (Cloudflare stops waiting after 100 s): did it arrive?
             $token = (string)($in['token'] ?? '');
+            $p = json_decode((string)@file_get_contents(upload_progress_file($token)), true) ?: [];
+            if (isset($p['finished'])) out(['done' => 0, 'finished' => $p['finished'], 'error' => null]); // 'finish' is done: its answer
             if (!isset($_SESSION['build_uploads'][$token])) out(['error' => 'This upload is unknown or too old.'], 400);
             session_write_close();
-            $p = json_decode((string)@file_get_contents(upload_progress_file($token)), true) ?: [];
             out(['done' => (int)($p['done'] ?? 0), 'busy' => $p['busy'] ?? null, 'error' => null, 'failed' => $p['error'] ?? null]);
 
         case 'finish':
             $token = (string)($in['token'] ?? '');
             $up = $_SESSION['build_uploads'][$token] ?? null;
+            // The MD5 of a big file can take longer than nginx and Cloudflare wait (504): the work goes on here
+            // and its answer is kept with the upload's progress, where the page asks for it ('status').
+            $progress = upload_progress_file($token);
+            $p = json_decode((string)@file_get_contents($progress), true) ?: [];
+            if (isset($p['finished'])) out((array)$p['finished']['data'], (int)$p['finished']['code']); // asked again: the answer
             if (!$up) out(['error' => 'This upload is unknown or too old.'], 400);
+            session_write_close(); // other admin pages don't wait for this
+            ignore_user_abort(true);
             @set_time_limit(900);
-            $dir = fb_builds_path() . '/' . $up['build'];
-            $tmp = $dir . '/' . ($up['tmp'] ?? $up['name']);
-            $md5 = fb_md5($tmp);
-            // did it arrive whole? the MD5 the browser worked out of the file on the uploader's computer
-            // (FileBrowser's sizes are rounded to disk blocks, so the MD5 is the check)
-            $theirs = strtoupper(trim((string)($in['md5'] ?? '')));
-            $broken = [];
-            if ($theirs !== '' && $theirs !== $md5) $broken[] = 'MD5 on the server ' . $md5 . ', on your computer ' . $theirs;
-            if ($broken) {
-                // broken on the way: throw it away (a replaced build keeps its old file)
-                if (empty($up['replace']) && !array_diff(fb_files($dir), [$up['tmp'] ?? $up['name'], $up['name']])) fb_delete($dir); else fb_delete($tmp);
+            @file_put_contents($progress, json_encode(['finishing' => time(), 'at' => time()] + $p), LOCK_EX);
+            $finishOut = function (array $data, int $code = 200) use ($token, $progress): never {
+                @session_start(); // the upload is done with: forget its token
                 unset($_SESSION['build_uploads'][$token]);
-                out(['error' => 'The upload arrived broken (' . implode(', ', $broken) . '), so it was thrown away'
-                    . (empty($up['replace']) ? '' : ' and build ' . $up['build'] . ' keeps its old file') . '. Please upload it again.'], 422);
-            }
-            if (!empty($up['replace'])) {
-                // the new file is checked: the build's old file(s) go, and the new one gets its name
-                foreach (fb_files($dir) as $f) {
-                    if ($f !== ($up['tmp'] ?? $up['name'])) fb_delete($dir . '/' . $f);
+                session_write_close();
+                @file_put_contents($progress, json_encode(['finished' => ['data' => $data, 'code' => $code], 'at' => time()]), LOCK_EX);
+                out($data, $code);
+            };
+            try {
+                $dir = fb_builds_path() . '/' . $up['build'];
+                $tmp = $dir . '/' . ($up['tmp'] ?? $up['name']);
+                $md5 = fb_md5($tmp);
+                // did it arrive whole? the MD5 the browser worked out of the file on the uploader's computer
+                // (FileBrowser's sizes are rounded to disk blocks, so the MD5 is the check)
+                $theirs = strtoupper(trim((string)($in['md5'] ?? '')));
+                $broken = [];
+                if ($theirs !== '' && $theirs !== $md5) $broken[] = 'MD5 on the server ' . $md5 . ', on your computer ' . $theirs;
+                if ($broken) {
+                    // broken on the way: throw it away (a replaced build keeps its old file)
+                    if (empty($up['replace']) && !array_diff(fb_files($dir), [$up['tmp'] ?? $up['name'], $up['name']])) fb_delete($dir); else fb_delete($tmp);
+                    $finishOut(['error' => 'The upload arrived broken (' . implode(', ', $broken) . '), so it was thrown away'
+                        . (empty($up['replace']) ? '' : ' and build ' . $up['build'] . ' keeps its old file') . '. Please upload it again.'], 422);
                 }
-                if (($up['tmp'] ?? $up['name']) !== $up['name']) fb_move($tmp, $dir . '/' . $up['name']);
-            }
-            fb_write_hash($up['build'], $md5);
-            if (!$mods) archive_files_mark_hash([(string)$up['build'] => $md5]);
-            // a Flash game: also <Flash folder>/<id>/game.swf for flash.mare.by
-            $flash = null;
-            $flashNote = '';
-            if (!$mods && fb_is_swf($up['name'])) {
-                if (fb_flash_enabled()) {
-                    fb_flash_copy((int)$up['build'], $up['name']);
-                    archive_flash_mark((string)$up['build']);
-                    $flash = 'https://flash.mare.by/g?id=' . $up['build'];
-                } else {
-                    $flashNote = 'This is a .swf, but the FileBrowser user has no Flash folder (a source called "f" or "flash", or FILEBROWSER_FLASH_SOURCE in .env): copy it there as ' . $up['build'] . '/game.swf yourself.';
+                if (!empty($up['replace'])) {
+                    // the new file is checked: the build's old file(s) go, and the new one gets its name
+                    foreach (fb_files($dir) as $f) {
+                        if ($f !== ($up['tmp'] ?? $up['name'])) fb_delete($dir . '/' . $f);
+                    }
+                    if (($up['tmp'] ?? $up['name']) !== $up['name']) fb_move($tmp, $dir . '/' . $up['name']);
                 }
+                fb_write_hash($up['build'], $md5);
+                if (!$mods) archive_files_mark_hash([(string)$up['build'] => $md5]);
+                // a Flash game: also <Flash folder>/<id>/game.swf for flash.mare.by
+                $flash = null;
+                $flashNote = '';
+                if (!$mods && fb_is_swf($up['name'])) {
+                    if (fb_flash_enabled()) {
+                        fb_flash_copy((int)$up['build'], $up['name']);
+                        archive_flash_mark((string)$up['build']);
+                        $flash = 'https://flash.mare.by/g?id=' . $up['build'];
+                    } else {
+                        $flashNote = 'This is a .swf, but the FileBrowser user has no Flash folder (a source called "f" or "flash", or FILEBROWSER_FLASH_SOURCE in .env): copy it there as ' . $up['build'] . '/game.swf yourself.';
+                    }
+                }
+                discord_send('submissions', [
+                    'title' => ($mods ? 'Mod build' : 'Build') . (!empty($up['replace']) ? ' replaced: #' : ' uploaded: #') . $up['build'],
+                    'url' => $buildUrl($up['build']),
+                    'description' => $whose((string)$up['game']) . ' · ' . $up['name'] . ' (' . round($up['size'] / 1048576, 1) . ' MB)',
+                    'color' => DISCORD_COLORS['new'],
+                    'fields' => array_merge([['By', admin_who(), true], ['MD5', $md5, true]], $flash ? [['Flash', $flash, false]] : []),
+                ]);
+                $finishOut(['build' => $up['build'], 'md5' => $md5, 'url' => $buildUrl($up['build']), 'file' => $up['name'], 'replaced' => !empty($up['replace']),
+                    'flash' => $flash, 'flashNote' => $flashNote]);
+            } catch (Throwable $e) {
+                error_log('builds finish: ' . $e->getMessage());
+                $finishOut(['error' => $e->getMessage()], 502);
             }
-            unset($_SESSION['build_uploads'][$token]);
-            discord_send('submissions', [
-                'title' => ($mods ? 'Mod build' : 'Build') . (!empty($up['replace']) ? ' replaced: #' : ' uploaded: #') . $up['build'],
-                'url' => $buildUrl($up['build']),
-                'description' => $whose((string)$up['game']) . ' · ' . $up['name'] . ' (' . round($up['size'] / 1048576, 1) . ' MB)',
-                'color' => DISCORD_COLORS['new'],
-                'fields' => array_merge([['By', admin_who(), true], ['MD5', $md5, true]], $flash ? [['Flash', $flash, false]] : []),
-            ]);
-            out(['build' => $up['build'], 'md5' => $md5, 'url' => $buildUrl($up['build']), 'file' => $up['name'], 'replaced' => !empty($up['replace']),
-                'flash' => $flash, 'flashNote' => $flashNote]);
 
         case 'abort':
             $token = (string)($in['token'] ?? '');
@@ -220,9 +241,7 @@ try {
             if ($action === 'remove') {
                 $gone = array_values(array_filter((array)($g['downloads'] ?? []), $isBuild));
                 if (!$gone) out(['error' => 'This ' . $kind . ' has no download with build ' . $build . '.'], 400);
-                $trash = fb_trash_build((int)$build);
-                $flashTrash = '';
-                if (!$mods) try { $flashTrash = fb_flash_trash((int)$build); if ($flashTrash !== '') archive_flash_mark((string)$build, false); } catch (Throwable $e) { error_log('flash trash: ' . $e->getMessage()); }
+                $trash = fb_trash_build((int)$build, $flashTrash); // its Flash copy goes along
                 $g['downloads'] = array_values(array_filter((array)$g['downloads'], fn($d) => !$isBuild($d))) ?: ($mods ? [] : null);
                 $g['removedBuilds'][] = ['build' => $build, 'trash' => $trash, 'at' => gmdate('Y-m-d H:i'), 'by' => admin_who(), 'downloads' => $gone]
                     + ($flashTrash !== '' ? ['flashTrash' => $flashTrash] : []);
@@ -234,6 +253,7 @@ try {
                 $r = $g['removedBuilds'][$entry];
                 fb_move((string)$r['trash'], fb_builds_path() . '/' . $build);
                 if (!$mods && !empty($r['flashTrash']) && fb_flash_enabled()) { fb_move((string)$r['flashTrash'], fb_flash_path() . '/' . $build, fb_flash_source()); archive_flash_mark((string)$build); }
+                elseif (!$mods) try { fb_flash_restore((string)$r['trash'], (int)$build); } catch (Throwable $e) { error_log('flash restore: ' . $e->getMessage()); }
                 $g['downloads'] = array_merge((array)($g['downloads'] ?? []), (array)$r['downloads']);
                 unset($g['removedBuilds'][$entry]);
                 $g['removedBuilds'] = array_values($g['removedBuilds']);
@@ -260,6 +280,7 @@ try {
             $folder = basename((string)($in['trash'] ?? ''));
             if ($folder === '' || $folder === '.' || $folder === '..') out(['error' => 'Unknown folder.'], 400);
             fb_delete(fb_trash_path() . '/' . $folder);
+            if (!$mods) try { fb_flash_trash_delete($folder); } catch (Throwable $e) { error_log('flash purge: ' . $e->getMessage()); } // its Flash copy too
             $gid = (string)($in['game'] ?? '');
             if ($gid !== '' && $mods) {
                 // the mod keeps a note of it, so its number is never given out again
@@ -321,6 +342,7 @@ try {
             if (!preg_match('/^(\d+)/', $folder, $m)) out(['error' => 'This folder has no build id.'], 400);
             if (in_array((int)$m[1], fb_numbered_folders(fb_builds_path()), true)) out(['error' => 'There already is a build ' . $m[1] . ' on the file server.'], 400);
             fb_move(fb_trash_path() . '/' . $folder, fb_builds_path() . '/' . $m[1]);
+            if (!$mods) try { fb_flash_restore($folder, (int)$m[1]); } catch (Throwable $e) { error_log('flash restore: ' . $e->getMessage()); } // its Flash copy too
             out(['ok' => true]);
 
         case 'uploaddiag':
@@ -463,13 +485,19 @@ try {
         case 'md5-next':
             // Checks the hash files, in two steps:
             //  1. read: the hash files not read yet, many at once (fast)
-            //  2. make: a build without (valid) hash file gets one; the file server works out
-            //     the MD5 of its main file, which takes a while for big builds: one per call
+            //  2. make: a build without (valid) hash file gets one; the file server works out the MD5
+            //     of its main file, which can take many minutes for a big build. That runs on the server
+            //     after this call has answered (so a slow one never blocks the browser or times out at
+            //     Cloudflare); later calls go on with other builds and pick up the result when it is done.
             // and downloads without MD5 get the one from the hash file.
             session_write_close();
             @set_time_limit(900);
             $server = archive_files();
             $hashes = archive_hashes();
+            $busyFile = dirname(community_db_path()) . '/md5-busy.json';
+            $busy = is_file($busyFile) ? (json_decode((string)@file_get_contents($busyFile), true) ?: []) : [];
+            // a job that has been going for over half an hour has died: try it again later
+            foreach ($busy as $bid => $b) if (empty($b['failed']) && time() - (int)($b['at'] ?? 0) > 1800) unset($busy[$bid]);
             $skip = array_flip(array_map('strval', (array)($in['skip'] ?? [])));
             $toRead = $toMake = [];
             foreach ($server as $id => $s) {
@@ -480,7 +508,14 @@ try {
             }
             $done = $failed = [];
             $seen = [];
+            // what the background jobs have finished since the last call
+            foreach ($busy as $bid => $b) {
+                $bid = (string)$bid;
+                if (!empty($b['failed'])) { $failed[] = ['id' => $bid, 'error' => (string)$b['failed']]; unset($busy[$bid]); }
+                elseif (!empty($b['md5'])) { $done[] = ['id' => $bid, 'md5' => (string)$b['md5'], 'how' => 'made']; unset($busy[$bid]); }
+            }
             $phase = $toRead ? 'read' : 'make';
+            $started = '';
             if ($toRead) {
                 $t0 = microtime(true);
                 foreach (array_chunk($toRead, 64) as $part) {
@@ -490,50 +525,65 @@ try {
                     }
                     if (microtime(true) - $t0 > 15) break;
                 }
-            } elseif ($toMake) {
-                $id = $toMake[0];
-                try {
+            } else {
+                // a few at once on the file server, each in its own background job
+                $running = count(array_filter($busy, fn($b) => empty($b['failed']) && empty($b['md5'])));
+                foreach ($toMake as $id) {
+                    if ($running >= 2) break;
+                    if (isset($busy[$id]) || in_array($id, array_column($failed, 'id'), true) || in_array($id, array_column($done, 'id'), true)) continue;
+                    $busy[$id] = ['at' => time()];
+                    $running++;
+                    $started = $id;
                     $file = (string)($server[$id]['primary'] ?? '');
-                    if ($file === '') {
-                        $files = fb_files(fb_builds_path() . '/' . $id);
-                        sort($files);
-                        $file = in_array('game.exe', $files, true) ? 'game.exe' : (string)($files[0] ?? '');
-                    }
-                    if ($file === '') throw new RuntimeException('the folder is empty');
-                    $md5 = fb_md5(fb_builds_path() . '/' . $id . '/' . $file);
-                    fb_write_hash((int)$id, $md5);
-                    $seen[$id] = $md5;
-                    $done[] = ['id' => $id, 'md5' => $md5, 'how' => 'made'];
-                } catch (Throwable $e) {
-                    $failed[] = ['id' => $id, 'error' => $e->getMessage()];
+                    after_response(function () use ($id, $file, $busyFile) {
+                        $note = function (array $what) use ($id, $busyFile) {
+                            $fh = fopen($busyFile, 'c+');
+                            if (!$fh) return;
+                            flock($fh, LOCK_EX);
+                            $all = json_decode((string)stream_get_contents($fh), true) ?: [];
+                            $all[$id] = $what + ['at' => time()];
+                            ftruncate($fh, 0); rewind($fh); fwrite($fh, json_encode($all));
+                            flock($fh, LOCK_UN); fclose($fh);
+                        };
+                        try {
+                            if ($file === '') {
+                                $files = fb_files(fb_builds_path() . '/' . $id);
+                                sort($files);
+                                $file = in_array('game.exe', $files, true) ? 'game.exe' : (string)($files[0] ?? '');
+                            }
+                            if ($file === '') throw new RuntimeException('the folder is empty');
+                            $md5 = fb_md5(fb_builds_path() . '/' . $id . '/' . $file);
+                            fb_write_hash((int)$id, $md5);
+                            archive_files_mark_hash([$id => $md5]);
+                            md5_fill_site([$id => $md5], true);
+                            $note(['md5' => $md5]);
+                        } catch (Throwable $e) {
+                            $note(['failed' => $e->getMessage()]);
+                        }
+                    }, 1800);
                 }
+            }
+            // keep the list of jobs (the background ones add their result to it themselves)
+            $fh = fopen($busyFile, 'c+');
+            if ($fh) {
+                flock($fh, LOCK_EX);
+                $now = json_decode((string)stream_get_contents($fh), true) ?: [];
+                foreach ($now as $bid => $b) if (!isset($busy[(string)$bid]) && (!empty($b['md5']) || !empty($b['failed'])) && !in_array((string)$bid, array_merge(array_column($done, 'id'), array_column($failed, 'id')), true)) $busy[(string)$bid] = $b; // finished just now
+                ftruncate($fh, 0); rewind($fh); fwrite($fh, json_encode($busy));
+                flock($fh, LOCK_UN); fclose($fh);
             }
             if ($seen) archive_files_mark_hash($seen);
             // downloads without MD5 get the hash file's (and through the sheet sync, Build Hash);
             // an MD5 that differs from the hash file is left alone: the Builds tab shows it
-            $known = array_filter(array_replace($hashes, $seen), fn($m) => strlen((string)$m) === 32);
-            $data = load_content('games');
-            $changed = [];
-            foreach ($data['games'] as &$g) {
-                foreach ((array)($g['downloads'] ?? []) as $k => $d) {
-                    if (preg_match('#(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $m) && isset($known[$m[1]])
-                        && trim((string)($d['md5'] ?? '')) === '') {
-                        $g['downloads'][$k]['md5'] = $known[$m[1]];
-                        $changed[$m[1]] = true;
-                    }
-                }
-            }
-            unset($g);
-            if ($changed) save_content('games', $data, 'Archive: MD5 of build' . (count($changed) === 1 ? ' ' : 's ') . implode(', ', array_slice(array_keys($changed), 0, 20)) . (count($changed) > 20 ? '…' : ''));
-            // what's left after this call
-            $nextMake = '';
-            $leftRead = max(0, count($toRead) - count($done) - count($failed));
-            $leftMake = count($toMake) - ($phase === 'make' ? 1 : 0);
+            $filled = md5_fill_site(array_filter(array_replace($hashes, $seen), fn($m) => strlen((string)$m) === 32));
+            $working = array_keys(array_filter($busy, fn($b) => empty($b['failed']) && empty($b['md5'])));
+            $leftRead = max(0, count($toRead) - count(array_filter($done, fn($d) => $d['how'] === 'read')) - count($failed));
+            $leftMake = count(array_filter($toMake, fn($id) => !in_array($id, array_merge(array_column($done, 'id'), array_column($failed, 'id')), true)));
             if ($phase === 'read') foreach ($seen as $id => $m) if ($m === '' || $m === 'invalid') $leftMake++;
-            foreach ($toMake as $id) if (!isset($seen[$id]) && !in_array($id, array_column($failed, 'id'), true)) { $nextMake = $id; break; }
-            out(['phase' => $phase, 'done' => $done, 'failed' => $failed, 'filled' => count($changed),
-                'leftRead' => $leftRead, 'leftMake' => max(0, $leftMake), 'left' => $leftRead + max(0, $leftMake),
-                'next' => $nextMake !== '' ? ['id' => $nextMake, 'file' => (string)($server[$nextMake]['primary'] ?? ''), 'size' => archive_size((int)($server[$nextMake]['size'] ?? 0))] : null]);
+            out(['phase' => $phase, 'done' => $done, 'failed' => $failed, 'filled' => $filled, 'started' => $started,
+                'working' => array_map(fn($id) => ['id' => (string)$id, 'file' => (string)($server[$id]['primary'] ?? ''), 'size' => archive_size((int)($server[$id]['size'] ?? 0)),
+                    'secs' => time() - (int)($busy[$id]['at'] ?? time())], $working),
+                'leftRead' => $leftRead, 'leftMake' => max(0, $leftMake), 'left' => $leftRead + max(0, $leftMake)]);
 
         default:
             out(['error' => 'Unknown action.'], 400);

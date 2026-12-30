@@ -16,11 +16,33 @@
       }
       return;
     }
+    var mv = e.target.closest("[data-move-row]");
+    if (mv) {
+      // move a row up or down (the order is kept when saved)
+      var r = mv.closest(".dlrow, .row") || mv.parentElement;
+      var other = mv.dataset.moveRow === "-1" ? r.previousElementSibling : r.nextElementSibling;
+      if (other && !other.matches(".dlrow, .row")) other = null; // not past a platform's heading
+      if (other) { mv.dataset.moveRow === "-1" ? r.parentNode.insertBefore(r, other) : r.parentNode.insertBefore(other, r); dirty = true; }
+      return;
+    }
     var rm = e.target.closest("[data-remove-row]");
     if (rm) {
       rm.parentElement.remove();
       dirty = true;
     }
+  });
+
+  // one recommended version per platform: marking one takes it off the others of that platform
+  document.addEventListener("change", function (e) {
+    var sel = e.target;
+    if (!sel.matches || !sel.matches('select[name="dl_rec[]"]') || sel.value !== "1") return;
+    var row = sel.closest(".dlrow");
+    var lab = function (r) { var i = r.querySelector('[name="dl_label[]"]'); return (i ? i.value : "").trim().toLowerCase(); };
+    var plat = lab(row);
+    document.querySelectorAll('[data-rows="dl"] .dlrow').forEach(function (r) {
+      var s = r.querySelector('select[name="dl_rec[]"]');
+      if (r !== row && s && s.value === "1" && lab(r) === plat) s.value = "";
+    });
   });
 
   var dirty = false;
@@ -68,7 +90,8 @@ document.addEventListener("change", (e) => {
   if (!all) return;
   document.querySelectorAll('input[name="ids[]"][form="bulk"]').forEach((box) => { box.checked = all.checked; });
   // (Google Sheet page: the boxes are inside its own form)
-  if (all.form) all.form.querySelectorAll('input[name="ids[]"]').forEach((box) => { box.checked = all.checked; });
+  const name = all.getAttribute("data-check-all") || "ids[]"; // Archive → Not on the site: "builds[]"
+  if (all.form) all.form.querySelectorAll(`input[name="${name}"]`).forEach((box) => { box.checked = all.checked; });
 });
 
 // a slow form (like getting the games from the sheet): say it's busy
@@ -237,7 +260,26 @@ async function readAnswer(res) {
       }
       const mine = md5.hex();
       set(`Build ${start.build}: checking that the file arrived whole (MD5)…`);
-      const fin = await call("finish", { token, md5: mine, size: file.size });
+      let fin = null;
+      try {
+        fin = await call("finish", { token, md5: mine, size: file.size });
+      } catch (err) {
+        if (!/didn't reach the site/.test(err.message)) throw err;
+        // working out the MD5 of a big file can take longer than nginx/Cloudflare wait: the server goes on, ask it for the answer
+        const waitFrom = performance.now();
+        while (!fin) {
+          if (cancelled) throw new Error("cancelled");
+          if (performance.now() - waitFrom > 30 * 60 * 1000) throw err;
+          await new Promise((r) => setTimeout(r, 5000));
+          set(`Build ${start.build}: the file server is still checking the MD5 of ${mb(file.size)} (${Math.round((performance.now() - waitFrom) / 1000) + 60} s so far)…`);
+          let st = null;
+          try { st = await call("status", { token }); } catch { /* ask again */ }
+          if (st?.finished) {
+            if (st.finished.code >= 400) { token = null; throw new Error(st.finished.data.error || "The check failed."); } // nothing to take back: the server already did
+            fin = st.finished.data;
+          }
+        }
+      }
       token = null;
       row.querySelector('[name="dl_build[]"]').value = fin.build;
       row.querySelector('[name="dl_url[]"]').value = collection === "mods" ? fin.url : ""; // a game's link is made from its build id
@@ -388,23 +430,39 @@ async function readAnswer(res) {
     run.dataset.running = "1"; stop = false;
     run.textContent = "Stop";
     const skip = [];
-    let read = 0, made = 0, filled = 0;
+    let read = 0, made = 0, filled = 0, hiccups = 0;
     const errors = [];
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     try {
       for (;;) {
-        const r = await call("md5-next", { skip });
+        let r;
+        try {
+          r = await call("md5-next", { skip });
+          hiccups = 0;
+        } catch (err) {
+          // a call that timed out (Cloudflare) or got no answer: wait a moment and go on
+          if (++hiccups > 5) throw err;
+          status.textContent = `The server didn't answer (${err.message}); trying again…`;
+          await wait(5000);
+          continue;
+        }
         r.done.forEach((d) => (d.how === "made" ? made++ : read++));
         filled += r.filled;
         r.failed.forEach((f) => { skip.push(f.id); errors.push(`${f.id}: ${f.error}`); });
         const fail = errors.length ? ` · ${errors.length} failed` : "";
+        const now = (r.working || []).map((w) => `build ${w.id} (${w.file}, ${w.size}, ${Math.round(w.secs / 60)} min)`).join(", ");
         status.textContent = r.leftRead
           ? `Reading the hash files: ${read} read, ${r.leftRead} to go${fail}…`
           : r.leftMake
-            ? `${read} hash files read. Making the missing ones (the file server works out each MD5; big builds take a while): ${made} made, ${r.leftMake} to go${r.next ? ` · now build ${r.next.id} (${r.next.file}, ${r.next.size})` : ""}${fail}…`
+            ? `${read} hash files read. Making the missing ones on the file server (big builds can take many minutes; you can leave this page open or come back later): ${made} made, ${r.leftMake} to go${now ? ` · busy: ${now}` : ""}${fail}…`
             : "";
-        if (!r.left || (!r.done.length && !r.failed.length) || stop) break;
+        if (stop) break;
+        if (!r.left && !(r.working || []).length) break;
+        // only slow ones left, busy on the server: ask again in a while
+        if (!r.done.length && !r.failed.length && !r.started) await wait((r.working || []).length ? 10000 : 3000);
+        if (!r.done.length && !r.failed.length && !r.started && !(r.working || []).length) break;
       }
-      status.textContent = `${stop ? "Stopped" : "✓ Done"}: ${read} hash file${read === 1 ? "" : "s"} read, ${made} made, ${filled} MD5${filled === 1 ? "" : "s"} filled in on the site${errors.length ? `; failed: ${errors.join("; ")}` : ""}. Reload to see them${stop ? "; press again to go on" : ""}.`;
+      status.textContent = `${stop ? "Stopped" : "✓ Done"}: ${read} hash file${read === 1 ? "" : "s"} read, ${made} made, ${filled} MD5${filled === 1 ? "" : "s"} filled in on the site${errors.length ? `; failed: ${errors.join("; ")}` : ""}. Reload to see them${stop ? "; press again to go on (builds still busy on the server carry on)" : ""}.`;
     } catch (err) {
       status.textContent = `✗ ${err.message} (${read} read, ${made} made so far; press again to go on)`;
     }
@@ -488,3 +546,64 @@ document.addEventListener("change", function (e) {
     field.hidden = sel.value !== "other";
   });
 })();
+
+/* The game and mod editors: each archive build's file name and size beside its row (api/build-names.php) */
+(function () {
+  "use strict";
+  var box = document.querySelector('[data-rows="dl"]');
+  if (!box) return;
+  var kind = /mods\.php/.test(location.pathname) ? "mods" : "builds";
+  var mb = function (n) { return n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + " MB"; };
+  var rows = Array.prototype.filter.call(box.querySelectorAll(".dlrow"), function (r) {
+    var b = r.querySelector('[name="dl_build[]"]');
+    return b && /^\d+$/.test(b.value.trim());
+  });
+  if (!rows.length) return;
+  var ids = rows.map(function (r) { return r.querySelector('[name="dl_build[]"]').value.trim(); });
+  fetch("/api/build-names.php?" + kind + "=" + Array.from(new Set(ids)).join(","))
+    .then(function (res) { return res.ok ? res.json() : { files: {} }; })
+    .then(function (d) {
+      var files = d.files || {};
+      rows.forEach(function (r, i) {
+        var f = files[ids[i]];
+        if (!f) return;
+        var span = document.createElement("span");
+        span.className = "dlrow__file";
+        span.title = f.name + " (build " + ids[i] + " in the archive)";
+        // a long name is cut short, the size always shows
+        var nm = document.createElement("span");
+        nm.className = "dlrow__file-name";
+        nm.textContent = "📄 " + f.name;
+        span.appendChild(nm);
+        if (f.size) { var sz = document.createElement("span"); sz.className = "dlrow__file-size"; sz.textContent = mb(f.size); span.appendChild(sz); }
+        var status = r.querySelector(".dlrow__status");
+        (status ? status.parentNode : r).insertBefore(span, status || null);
+      });
+    })
+    .catch(function () { /* no names: the rows stay as they are */ });
+})();
+
+// Forms with many download rows (data-pack): the list fields (dl_url[] …) go in one field "_packed",
+// because PHP drops every field after max_input_vars (usually 1000) without a word. See post_unpack().
+document.querySelectorAll("form[data-pack]").forEach((form) => {
+  const restore = () => {
+    form.querySelectorAll("[data-packed-name]").forEach((el) => { el.name = el.dataset.packedName; delete el.dataset.packedName; });
+    form.querySelectorAll("input[name=_packed]").forEach((el) => el.remove());
+  };
+  form.addEventListener("submit", (e) => {
+    if (e.defaultPrevented) return;
+    restore();
+    const packed = {};
+    for (const [k, v] of new FormData(form, e.submitter || undefined).entries()) {
+      if (k.endsWith("]") && typeof v === "string") (packed[k] = packed[k] || []).push(v);
+    }
+    form.querySelectorAll("[name]").forEach((el) => {
+      if (el.name.endsWith("]") && el.type !== "file" && el !== e.submitter) { el.dataset.packedName = el.name; el.removeAttribute("name"); }
+    });
+    if (e.submitter && e.submitter.name && e.submitter.name.endsWith("]")) delete packed[e.submitter.name];
+    const input = document.createElement("input");
+    input.type = "hidden"; input.name = "_packed"; input.value = JSON.stringify(packed);
+    form.appendChild(input);
+  });
+  window.addEventListener("pageshow", restore); // back to the page: the fields keep their names
+});

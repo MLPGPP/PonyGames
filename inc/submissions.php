@@ -20,7 +20,7 @@ const SUBMIT_LINK_PLATFORMS = ['Windows', 'Linux', 'OSX', 'Android', 'iOS', 'Web
 const SUBMIT_LINK_TYPES = [
     'download' => 'Download',
     'play'     => 'Play in browser',
-    'page'     => 'Game page / author site',
+    'page'     => 'Website / author page',
     'source'   => 'Source code',
     'support'  => 'Patreon / support',
     'social'   => 'Social / devlog',
@@ -154,7 +154,27 @@ function submission_link_details(array $l): array
     if (($a = trim((string)($l['age'] ?? ''))) !== '') $out['age'] = $a;
     $au = array_values(array_filter(array_map('trim', explode(',', (string)($l['author'] ?? '')))));
     if ($au) $out['author'] = $au;
+    if ($sx = version_sheet_clean((array)($l['sheet'] ?? []))) $out['sheet'] = $sx;
+    if (!empty($l['recommended'])) $out['recommended'] = true; // listed first for its platform
+    if (isset(DOWNLOAD_ARCHES[(string)($l['arch'] ?? '')])) $out['arch'] = (string)$l['arch']; // 32-bit / 64-bit
     return ['_details' => $out];
+}
+
+/**
+ * Links in the order the submit form shows them: per platform (label), the platforms in the order they
+ * first come, links without one last; the order within a platform stays (js/row-groups.js does the same).
+ */
+function submission_links_grouped(array $links): array
+{
+    $key = fn($l) => mb_strtolower(trim((string)($l['label'] ?? '')));
+    $order = [];
+    foreach ($links as $l) $order[$key($l)] ??= count($order);
+    // the platforms in the fixed order (platform_rank(), as js/row-groups.js shows them), rows without one last
+    foreach ($order as $k => $n) $order[$k] = ($k === '' ? 1000 : platform_rank($k)) * 100000 + $n;
+    $i = 0;
+    $list = array_map(function ($l) use (&$i) { return [$i++, $l]; }, array_values($links));
+    usort($list, fn($p, $q) => [$order[$key($p[1])], $p[0]] <=> [$order[$key($q[1])], $q[0]]);
+    return array_column($list, 1);
 }
 
 function game_form_values(array $g): array
@@ -168,14 +188,16 @@ function game_form_values(array $g): array
         elseif ($type === 'other') $tags['tags'][] = $t['label'];
     }
     $links = [];
-    $noDetails = ['status' => '', 'released' => '', 'age' => '', 'author' => ''];
+    $noDetails = ['status' => '', 'released' => '', 'age' => '', 'author' => '', 'sheet' => []];
     if (!empty($g['url'])) $links[] = ['type' => 'page', 'label' => '', 'url' => $g['url'], 'version' => ''] + $noDetails;
     foreach ((array)($g['downloads'] ?? []) as $d) {
         if (empty($d['url']) || $d['url'] === ($g['url'] ?? '') || !empty($d['hidden'])) continue; // hidden: not shown to visitors
-        $links[] = ['type' => submission_link_type($d),
+        $lt = submission_link_type($d);
+        $links[] = ['type' => $lt,
                     'label' => trim((string)($d['label'] ?? '')), 'url' => $d['url'], 'version' => trim((string)($d['version'] ?? '')),
                     'status' => (string)($d['status'] ?? ''), 'released' => (string)($d['released'] ?? ''), 'age' => (string)($d['age'] ?? ''),
-                    'author' => implode(', ', (array)($d['author'] ?? []))];
+                    'author' => implode(', ', (array)($d['author'] ?? [])), 'sheet' => version_sheet_clean((array)($d['sheet'] ?? []))]
+                    + (in_array($lt, ['download', 'play', 'source'], true) ? ['recommended' => !empty($d['recommended']), 'arch' => isset(DOWNLOAD_ARCHES[(string)($d['arch'] ?? '')]) ? (string)$d['arch'] : ''] : []);
     }
     foreach ((array)($g['socials'] ?? []) as $s) {
         if (!empty($s['url'])) $links[] = ['type' => 'social', 'label' => (string)($s['label'] ?? ''), 'url' => $s['url'], 'version' => ''] + $noDetails;
@@ -195,6 +217,7 @@ function game_form_values(array $g): array
         'shortDescription' => game_own_short_description($g),
         'fullDescription' => (string)($g['fullDescription'] ?? ''),
         'links' => $links,
+        'versionOrder' => VERSION_ORDERS[(string)($g['versionOrder'] ?? '')] ?? VERSION_ORDERS[''],
         'videos' => array_values(array_filter((array)($g['videos'] ?? []), fn($x) => is_string($x) && video_entry($x) !== null)),
     ];
 }
@@ -204,7 +227,7 @@ const SUBMIT_FIELD_LABELS = [
     'engine' => 'Engine', 'playtime' => 'Playtime', 'platforms' => 'Platforms', 'genres' => 'Genres',
     'tags' => 'Other tags', 'warnings' => 'Content warnings', 'characters' => 'Characters',
     'shortDescription' => 'Short description', 'fullDescription' => 'Description', 'links' => 'Links',
-    'videos' => 'Videos',
+    'versionOrder' => 'Order of the versions', 'videos' => 'Videos',
 ];
 const SUBMIT_MAX_VIDEOS = 10;
 
@@ -342,7 +365,7 @@ function build_game_json(array $v, ?array $base = null, ?int $newId = null, arra
                 unset($new['hidden']);
                 // the version's details as the form has them (it showed the game's own, so emptied is emptied)
                 if (array_key_exists('_details', $d)) {
-                    unset($new['status'], $new['released'], $new['age'], $new['author']);
+                    unset($new['status'], $new['released'], $new['age'], $new['author'], $new['sheet'], $new['recommended'], $new['arch']);
                     $new = array_merge($new, $d['_details']);
                 }
                 $d = $new + ['_kept' => true];
@@ -360,6 +383,11 @@ function build_game_json(array $v, ?array $base = null, ?int $newId = null, arra
         $g['downloads'] = $downloads ?: null;
         if ($socials) $g['socials'] = $socials; else unset($g['socials']);
     }
+    if ($set('versionOrder')) {
+        // kept as the label the form showed ("Most downloads first"); the game keeps the key
+        $vo = (string)(array_search((string)$v['versionOrder'], VERSION_ORDERS, true) ?: '');
+        if ($vo !== '') $g['versionOrder'] = $vo; else unset($g['versionOrder']);
+    }
     if ($set('videos')) {
         if ($v['videos']) $g['videos'] = array_values($v['videos']); else unset($g['videos']);
     }
@@ -367,7 +395,7 @@ function build_game_json(array $v, ?array $base = null, ?int $newId = null, arra
         if (empty($g['thumbnail']) || $base === null) $g['thumbnail'] = $imagePaths[0];
         $g['screenshots'] = array_values(array_unique(array_merge($g['screenshots'] ?? [], $base === null ? array_slice($imagePaths, 1) : $imagePaths)));
     }
-    return $g;
+    return game_sync_versions(downloads_one_recommended($g)); // one ★ per platform; game and versions complete each other
 }
 
 /** Plain-text version of a field value for the admin's before/after table. */
@@ -376,8 +404,9 @@ function submission_value_text($value): string
     if (is_array($value)) {
         if ($value && is_array(reset($value))) {
             return implode("\n", array_map(function ($l) {
-                $det = implode(' · ', array_filter([VERSION_STATUSES[$l['status'] ?? ''] ?? '', (string)($l['released'] ?? ''), (string)($l['age'] ?? ''),
-                    ($l['author'] ?? '') !== '' ? 'by ' . $l['author'] : '']));
+                $det = implode(' · ', array_filter([!empty($l['recommended']) ? '★ recommended' : '', DOWNLOAD_ARCHES[(string)($l['arch'] ?? '')] ?? '', VERSION_STATUSES[$l['status'] ?? ''] ?? '', (string)($l['released'] ?? ''), (string)($l['age'] ?? ''),
+                    ($l['author'] ?? '') !== '' ? 'by ' . $l['author'] : '',
+                    implode(' · ', array_map(fn($k, $v) => (VERSION_SHEET_FIELDS[$k][1] ?? $k) . ': ' . mb_strimwidth((string)$v, 0, 60, '…'), array_keys((array)($l['sheet'] ?? [])), (array)($l['sheet'] ?? [])))]));
                 return (SUBMIT_LINK_TYPES[$l['type']] ?? $l['type']) . (trim(($l['label'] ?? '') . ' ' . ($l['version'] ?? '')) !== '' ? ' (' . trim(($l['label'] ?? '') . ' ' . ($l['version'] ?? '')) . ')' : '')
                     . ': ' . $l['url'] . ($det !== '' ? ' [' . $det . ']' : '');
             }, $value));
