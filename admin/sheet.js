@@ -30,3 +30,8 @@ document.addEventListener("input", (e) => { if (e.target.matches(".rowdiff texta
 document.addEventListener("submit", (e) => {
   e.target.querySelectorAll(".rowdiff textarea").forEach((box) => { if (box.value.trim() === (box.dataset.was || "").trim()) box.disabled = true; });
 });
+
+// "Compare all rows", one game at a time: the list of games goes to the chosen one
+document.querySelectorAll("select[data-go]").forEach((sel) => {
+  sel.addEventListener("change", () => { if (sel.value) location.href = sel.value; });
+});

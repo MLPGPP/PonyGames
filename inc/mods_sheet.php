@@ -21,11 +21,12 @@ require_once __DIR__ . '/mods.php';
 require_once __DIR__ . '/sheet_sync.php';
 
 const MODS_TAB = 'mods';
-const MODS_SHEET_HEADER = ['id', 'name', 'base game', 'version', 'platform', 'label', 'download link', 'archive build id', 'build hash', 'distributing platform', 'button text', 'type',
+const MODS_SHEET_HEADER = ['id', 'name', 'base game', 'version', 'platform', 'label', 'download link', 'archive build id', 'build hash', 'scrogne', 'distributing platform', 'type',
     'status', 'game version', 'requires', 'age restriction', 'distributing', 'creator(s)', 'mod page', 'short description', 'description',
     'install', 'tags', 'characters', 'release date', 'added', 'hidden'];
-/** Columns of one download (the rest is the mod's own info, the same in all its rows) */
-const MODS_SHEET_DOWNLOAD = ['version', 'platform', 'label', 'download link', 'archive build id', 'build hash', 'distributing platform', 'button text', 'type'];
+/** Columns of one download (the rest is the mod's own info, the same in all its rows; the columns of
+    MOD_DL_FIELDS are per row: a download's own value, or the mod's, which is that of its first row) */
+const MODS_SHEET_DOWNLOAD = ['version', 'platform', 'label', 'download link', 'archive build id', 'build hash', 'scrogne', 'distributing platform', 'type'];
 /** Tags that blur the pictures (warning tags on the site) */
 const MODS_WARNING_TAGS = ['nsfw', 'gore', 'suggestive', 'blood'];
 
@@ -65,11 +66,18 @@ function mods_sheet_rows(array $mods): array
                 // a mod build in the archive (games.mare.by/m/<number>): its number and MD5, as "archive build id" and "Build Hash" in the source tab
                 'archive build id' => $d ? ((string)($d['build'] ?? '') !== '' ? (string)$d['build'] : mod_build_from_url((string)($d['url'] ?? ''))) : '',
                 'build hash' => strtoupper((string)($d['md5'] ?? '')),
-                'button text' => (string)($d['buttonText'] ?? ''),
+                // the build's mirror (from its number; not read back from the sheet)
+                'scrogne' => $d ? (string)(mod_build_mirrors($d)[0]['url'] ?? '') : '',
                 'distributing platform' => $d ? mod_download_distributor($d) : '',
-                'platform' => implode(', ', array_map(fn($o) => ['osx' => 'OSX', 'source' => 'source code'][$o] ?? $o, (array)($d['platforms'] ?? []))),
+                // written as in the "source" tab (windows, OSX, Source Code…), several with a comma between
+                'platform' => implode(', ', array_map(fn($o) => src_sheet_platform(['source' => 'source code'][$o] ?? $o), (array)($d['platforms'] ?? []))),
                 'type' => (string)($d['type'] ?? ''),
             ];
+            // this download's own info (status, tags, description…) in its row, else the mod's
+            foreach ((array)($d['info'] ?? []) as $k => $val) {
+                if (!isset(MOD_DL_FIELDS[$k]) || (string)$val === '') continue;
+                $row[MOD_DL_FIELDS[$k][0]] = $k === 'fullDescription' ? mods_sheet_line((string)$val) : (string)$val;
+            }
             $rows[] = array_map(fn($k) => $row[$k] ?? '', MODS_SHEET_HEADER);
         }
     }
@@ -99,6 +107,7 @@ function mods_sheet_push(): array
 {
     try {
         if (!sheet_sync_enabled()) throw new RuntimeException('SHEET_WEBHOOK_URL and SHEET_WEBHOOK_SECRET are not set in .env');
+        mods_data(true); // as saved now (all_mods() may have been read earlier in this request, before the save)
         $rows = mods_sheet_rows(array_values(all_mods()));
         $res = sheet_post([
             'tab' => MODS_TAB,
@@ -128,6 +137,8 @@ function mods_sheet_later(): void
 function mods_sheet_mod(array $old, array $own, array $rows): array
 {
     $v = fn(array $r, string $k) => trim((string)($r[$k] ?? ''));
+    // the per-download columns (MOD_DL_FIELDS): the mod's own value is its first row's
+    if ($rows) foreach (MOD_DL_FIELDS as [$col]) $own[$col] = (string)($rows[0][$col] ?? '');
     $m = $old;
     $m['title'] = $v($own, 'name');
     $m['base'] = $v($own, 'base game');
@@ -139,7 +150,7 @@ function mods_sheet_mod(array $old, array $own, array $rows): array
     $m['shortDescription'] = game_short_description($m['fullDescription'], $v($own, 'short description'));
     $m['install'] = mods_sheet_text($v($own, 'install'));
     $st = mb_strtolower($v($own, 'status'));
-    $m['status'] = isset(MOD_STATUSES[$st]) ? $st : '';
+    if (isset(MOD_STATUSES[$st]) || $st === '') $m['status'] = $st; // an unknown word: the mod keeps its status
     $di = mb_strtolower($v($own, 'distributing'));
     $m['distributing'] = isset(MOD_DISTRIBUTING[$di]) ? $di : '';
     $chars = [];
@@ -174,13 +185,16 @@ function mods_sheet_mod(array $old, array $own, array $rows): array
         if ($url === '' && preg_match('/^\d+$/', $v($r, 'archive build id'))) $url = mod_build_url($v($r, 'archive build id'));
         if ($url === '') continue;
         $d = ['label' => $v($r, 'label'), 'version' => $v($r, 'version'), 'url' => $url];
-        if ($v($r, 'button text') !== '') $d['buttonText'] = $v($r, 'button text');
         $type = mb_strtolower($v($r, 'type'));
         if (in_array($type, ['download', 'web', 'source'], true)) $d['type'] = $type;
         $pf = $v($r, 'distributing platform');
         if ($pf !== '' && $pf !== mod_distributor_of($url)) $d['distributor'] = $pf;
         if ($os = mod_os_list($v($r, 'platform'))) $d['platforms'] = $os;
         if (isset($hiddenUrls[$url])) $d['hidden'] = true;
+        // what this row has that differs from the mod's (its first row): the download's own info
+        $info = [];
+        foreach (MOD_DL_FIELDS as $k => [$col]) $info[$k] = $k === 'fullDescription' ? mods_sheet_text($v($r, $col)) : $v($r, $col);
+        if ($oi = mod_dl_info_own($m, $info)) $d['info'] = $oi;
         // a mod build in the archive keeps its number and MD5
         if (($build = mod_build_from_url($url)) !== '') {
             $d['build'] = $build;

@@ -150,5 +150,5 @@ if (!empty($_SESSION['admin_flash'])) { echo '<p class="flash">' . h($_SESSION['
 <?php endif ?>
   </div>
 </main>
-<script src="admin.js?v=3"></script>
+<script src="admin.js?v=40"></script>
 </body></html>

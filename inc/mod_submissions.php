@@ -48,13 +48,15 @@ function mod_form_values(array $m): array
         if (tag_type($t) === 'warning') $warnings[] = $l; else $tags[] = $l;
     }
     $links = [];
-    if (trim((string)($m['url'] ?? '')) !== '') $links[] = ['type' => 'page', 'label' => '', 'url' => (string)$m['url']];
+    if (trim((string)($m['url'] ?? '')) !== '') $links[] = ['type' => 'page', 'label' => '', 'url' => (string)$m['url'], 'version' => '', 'platforms' => [], 'info' => []];
     foreach ((array)($m['downloads'] ?? []) as $d) {
         if (empty($d['url']) || !empty($d['hidden']) || $d['url'] === ($m['url'] ?? '')) continue;
         $type = classify_download($d);
-        $isCode = (bool)preg_match('/source\s*code/i', ($d['label'] ?? '') . ' ' . ($d['buttonText'] ?? ''));
+        $isCode = (bool)preg_match('/source\s*code/i', (string)($d['label'] ?? ''));
         $links[] = ['type' => $isCode ? 'source' : ($type === 'web' ? 'play' : ($type === 'source' ? 'page' : 'download')),
-            'label' => trim((string)($d['label'] ?? '')), 'url' => (string)$d['url']];
+            'label' => trim((string)($d['label'] ?? '')), 'url' => (string)$d['url'],
+            'version' => trim((string)($d['version'] ?? '')), 'platforms' => array_values(array_intersect(array_keys(MOD_OS), (array)($d['platforms'] ?? []))),
+            'info' => mod_dl_info_clean((array)($d['info'] ?? []))];
     }
     return [
         'title' => (string)($m['title'] ?? ''),
@@ -120,12 +122,16 @@ function mod_values_from_post(callable $str, callable $pick, callable $url, call
     $links = [];
     $types = (array)($_POST['link_type'] ?? []);
     $labels = (array)($_POST['link_label'] ?? []);
+    $versions = (array)($_POST['link_version'] ?? []);
+    $oses = (array)($_POST['link_os'] ?? []);
     foreach ((array)($_POST['link_url'] ?? []) as $i => $u) {
         $u = trim((string)$u);
         if ($u === '') continue;
         if (!$url($u)) $fail('One of the links doesn\'t look like a web address (it should start with https://).', 'links');
         $t = (string)($types[$i] ?? 'download');
-        $links[] = ['type' => isset(MOD_LINK_TYPES[$t]) ? $t : 'download', 'label' => mb_substr(trim((string)($labels[$i] ?? '')), 0, 40), 'url' => $u];
+        $links[] = ['type' => isset(MOD_LINK_TYPES[$t]) ? $t : 'download', 'label' => mb_substr(trim((string)($labels[$i] ?? '')), 0, 40), 'url' => $u,
+            'version' => mb_substr(trim((string)($versions[$i] ?? '')), 0, 60), 'platforms' => mod_os_list((string)($oses[$i] ?? '')),
+            'info' => mod_dl_info_from_post($_POST, 'link_mi', $i)];
     }
     if (count($links) > 15) $fail('Please share at most 15 links.', 'links');
     $v['links'] = $links;
@@ -156,12 +162,13 @@ function mod_changes(array $v, array $mod): array
 /**
  * A mod for data/mods.json from the form's fields: a new one ($base null), or
  * $base with the changed fields of a correction. Links keep what the site added
- * (archive build, MD5, platforms, button text…) when their address stays the same.
+ * (archive build, MD5, platforms…) when their address stays the same.
  */
 function build_mod_json(array $v, ?array $base = null, ?int $newId = null, array $imagePaths = []): array
 {
     $m = $base ?? ['id' => $newId, 'title' => '', 'base' => '', 'author' => [], 'dateAdded' => date('Y-m-d'), 'tags' => [], 'downloads' => []];
     $set = fn(string $k) => array_key_exists($k, $v);
+    $own = []; // downloads given their own platforms in the form
     foreach (['title', 'base', 'gameVersion', 'requires', 'releaseDate', 'install', 'fullDescription'] as $k) if ($set($k)) $m[$k] = (string)$v[$k];
     if ($set('authors')) $m['author'] = array_values($v['authors']);
     if ($set('status')) $m['status'] = (string)$v['status'];
@@ -188,9 +195,12 @@ function build_mod_json(array $v, ?array $base = null, ?int $newId = null, array
         foreach ($v['links'] as $l) {
             if ($l['type'] === 'page' && $url === '') { $url = $l['url']; continue; }
             $d = $before[$l['url']] ?? [];
+            unset($d['buttonText']); // mods have no own button texts
             $d['url'] = $l['url'];
             $d['label'] = $l['label'] !== '' ? $l['label'] : ($l['type'] === 'source' ? 'Source code' : (string)($d['label'] ?? ''));
-            $d['version'] = (string)($d['version'] ?? '');
+            $d['version'] = array_key_exists('version', $l) ? (string)$l['version'] : (string)($d['version'] ?? '');
+            if (!empty($l['platforms'])) { $d['platforms'] = array_values($l['platforms']); $own[$l['url']] = true; } // its own platforms
+            if (array_key_exists('info', $l)) $d['info'] = (array)$l['info']; // its own info (made relative to the mod below)
             if ($l['type'] === 'play') $d['type'] = 'web';
             elseif ($l['type'] === 'page') $d['type'] = 'source';
             elseif (in_array($d['type'] ?? '', ['web', 'source'], true)) unset($d['type']);
@@ -202,9 +212,14 @@ function build_mod_json(array $v, ?array $base = null, ?int $newId = null, array
         $m['url'] = $url;
         $m['downloads'] = $downloads;
     }
+    foreach ($m['downloads'] as &$d) {
+        $ownInfo = mod_dl_info_own($m, (array)($d['info'] ?? []));
+        if ($ownInfo) $d['info'] = $ownInfo; else unset($d['info']);
+    }
+    unset($d);
     if ($set('platforms') || ($base === null && !empty($v['platforms']))) {
         foreach ($m['downloads'] as &$d) {
-            if (!empty($d['hidden']) || ($d['type'] ?? '') === 'source') continue;
+            if (!empty($d['hidden']) || ($d['type'] ?? '') === 'source' || isset($own[(string)($d['url'] ?? '')])) continue; // a download with its own platforms keeps them
             if ($v['platforms']) $d['platforms'] = array_values($v['platforms']); else unset($d['platforms']);
         }
         unset($d);
@@ -222,7 +237,9 @@ function build_mod_json(array $v, ?array $base = null, ?int $newId = null, array
 /** A field's value as text for the admin's before/after table */
 function mod_value_text(string $k, $value): string
 {
-    if ($k === 'links') return implode("\n", array_map(fn($l) => (MOD_LINK_TYPES[$l['type']] ?? $l['type']) . ($l['label'] !== '' ? ' (' . $l['label'] . ')' : '') . ': ' . $l['url'], (array)$value));
+    if ($k === 'links') return implode("\n", array_map(fn($l) => (MOD_LINK_TYPES[$l['type']] ?? $l['type']) . ($l['label'] !== '' || ($l['version'] ?? '') !== '' ? ' (' . trim($l['label'] . ' ' . ($l['version'] ?? '')) . ')' : '') . ': ' . $l['url']
+        . (!empty($l['platforms']) ? ' [' . implode(', ', array_intersect_key(MOD_OS, array_flip($l['platforms']))) . ']' : '')
+        . (!empty($l['info']) ? ' {' . implode(' · ', array_map(fn($k, $x) => MOD_DL_FIELDS[$k][1] . ': ' . mb_strimwidth(str_replace("\n", ' ', (string)$x), 0, 60, '…'), array_keys($l['info']), $l['info'])) . '}' : ''), (array)$value));
     if ($k === 'platforms') return implode(', ', array_intersect_key(MOD_OS, array_flip((array)$value)));
     if ($k === 'status') return MOD_STATUSES[$value] ?? (string)$value;
     if ($k === 'distributing') return MOD_DISTRIBUTING[$value] ?? (string)$value;

@@ -769,6 +769,8 @@ tr.mod-build--problem td { background: rgba(224, 161, 0, .10); }
 .sheet-waiting form { margin: 0; }
 /* Compare all rows (admin/sheet.php) */
 .rows-filter .chips { display: flex; flex-wrap: wrap; gap: .2rem .9rem; }
+.rows-per { align-items: center; gap: .5rem; margin: .4rem 0 .6rem; }
+.rows-per select { max-width: 32rem; }
 .rowdiff th:nth-child(1) { width: 15%; } .rowdiff th:nth-child(2) { width: 11%; } .rowdiff th:nth-child(4) { width: 2.6rem; }
 .rowdiff textarea { box-sizing: border-box; width: 100%; min-height: 2.4em; font: inherit; resize: vertical; padding: .35rem .5rem; border-radius: 6px; }
 .rowdiff th, .rowdiff td { padding: .45rem .6rem; }
@@ -815,3 +817,38 @@ td.nowrap, .nowrap { white-space: nowrap; }
 .draft-files h4 { margin: 0 0 .3rem; }
 
 [hidden] { display: none !important; }
+
+/* all sheet info of a version (inc/version_fields.php), folded under its download row */
+.dlrow__more { grid-column: 1 / -1; }
+.dlrow__more > summary { cursor: pointer; font-size: .85rem; }
+.dlrow__more-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .4rem .6rem; margin-top: .4rem; }
+.vsf { display: flex; flex-direction: column; gap: .15rem; font-size: .8rem; }
+.vsf > input, .vsf > textarea { width: 100%; min-width: 0; }
+.vsf--wide { grid-column: 1 / -1; }
+@media (max-width: 900px) { .dlrow__more-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+
+/* download rows per platform, draggable by ⠿ (js/row-groups.js) */
+.rowgroup { display: grid; gap: .5rem; margin: 0 0 1rem; padding: .6rem; border: 1px dashed var(--a-line, #e6e0f0); border-radius: 12px; }
+.rowgroup__head { font-weight: 700; font-size: .95rem; }
+.has-rowdrag { position: relative; padding-left: 2rem !important; }
+.rowdrag { position: absolute; left: .35rem; top: .55rem; width: 1.3rem; padding: .2rem 0; border: 0; background: none; cursor: grab; font-size: 1.1rem; line-height: 1; color: inherit; opacity: .6; touch-action: none; }
+.rowdrag:hover { opacity: 1; }
+.is-dragging { opacity: .45; outline: 2px dashed currentColor; }
+
+.dlrow__file { display: inline-flex; align-items: baseline; gap: .4rem; min-width: 0; max-width: 26rem; font-size: .85rem; font-weight: 600; }
+.dlrow__file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlrow__file-size { flex: none; font-weight: 400; opacity: .8; white-space: nowrap; }
+.vsf .field-hint { font-weight: 400; opacity: .7; }
+.field-hint--nowrap { white-space: nowrap; }
+.archive-unused__bar { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+.archive-unused td input { margin: 1px 0; }
+
+/* the mod editor's download rows (admin/mods.php), laid out as the game editor's */
+.dlrow--mod { grid-template-columns: 1.1fr .7fr 2fr 1fr .8fr auto; }
+.dlrow--mod .dlrow__meta { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); }
+.dlrow--mod .dlrow__meta .dlrow__os { grid-column: auto; }
+.dlrow__build-line { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
+.dlrow__build-line select { width: auto; }
+.dlrow__build-line .dlrow__build { grid-column: auto; flex: 1; }
+.dlrow__more-fields .span2 { grid-column: span 2; }
+@media (max-width: 900px) { .dlrow--mod { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .dlrow--mod .dlrow__meta { grid-template-columns: minmax(0, 1fr); } }

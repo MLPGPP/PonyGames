@@ -212,5 +212,5 @@ if (!empty($_SESSION['admin_flash'])) { echo '<p class="flash">' . h($_SESSION['
   </ul>
   <p class="muted">Makers pick how long they need when they claim a request (3 days to 3 months) and can ask for more time. When that runs out without a result, the request is open again and both ponies get a message.</p>
 </main>
-<script src="admin.js?v=3"></script>
+<script src="admin.js?v=40"></script>
 </body></html>

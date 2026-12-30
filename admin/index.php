@@ -16,20 +16,76 @@ require_once __DIR__ . '/../inc/submit_builds.php'; // game files sent with a su
  * The game files of a submission into the archive (each gets the next build id), as downloads of $g,
  * when "files_to_archive" is ticked. The submission then remembers they're done. Returns the game.
  */
-function admin_sub_files(array $g, int $subId, array $games, string &$note): array
+/**
+ * A game correction as it goes into the game on accept. Edited first in the game editor ("Edit before
+ * accepting"): what was changed there compared to the game at that moment (so changes made to the
+ * game since then stay); else the suggested fields and links.
+ */
+function admin_correction_game(array $cur, array $sd): array
+{
+    return correction_apply($cur, $sd, fn($c) => game_add_links(build_game_json($sd['changes'] ?? [], $c), (array)($sd['addLinks'] ?? [])));
+}
+
+function admin_sub_files(array $g, int $subId, array $games, string &$note, bool $mod = false): array
 {
     $st = db()->prepare('SELECT data FROM submissions WHERE id = ?');
     $st->execute([$subId]);
     $sd = json_decode((string)$st->fetchColumn(), true) ?: [];
     $files = (array)($sd['files'] ?? []);
     if (!$files || empty($_POST['files_to_archive'])) return $g;
-    [$g, $notes] = submission_add_builds($g, $files, $games);
+    [$g, $notes] = submission_add_builds($g, $files, $games, $mod);
     $sd['filesArchived'] = $notes;
     unset($sd['files']);
     db()->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sd, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $subId]);
-    $note .= ' Game files: ' . implode('; ', $notes) . '.';
+    $note .= ($mod ? ' Mod files: ' : ' Game files: ') . implode('; ', $notes) . '.';
     return $g;
 }
+/**
+ * Is game/mod $itemId still the draft of submission $subId? Not when a newer submission (open or done)
+ * names the same id: then this one's draft was deleted and the id given out again to that newer one.
+ */
+function admin_draft_is_own(int $subId, string $kind, string $word, string $itemId): bool
+{
+    if ($itemId === '') return false;
+    $st = db()->prepare("SELECT data FROM submissions WHERE kind = ? AND id > ?"); // open or already done
+    $st->execute([$kind, $subId]);
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $raw) {
+        $o = json_decode((string)$raw, true);
+        if ((string)($o['draft'][$word] ?? '') === $itemId) return false;
+    }
+    return true;
+}
+
+/** The files sent with a submission (waiting on the file server, or what became of them), with Download and Delete */
+function admin_files_panel(array $sub, array $d, string $csrf, bool $mod): void
+{
+?>
+<?php if (!empty($d['files']) || !empty($d['filesArchived']) || !empty($d['filesDeleted'])): ?>
+    <div class="panel">
+      <h3><?= $mod ? 'Mod files' : 'Game files' ?> <span class="muted">sent with the submission</span></h3>
+<?php if (!empty($d['files'])): ?>
+      <p class="muted">Waiting on the file server (<?= h(submit_pending_path()) ?>), without a build id. When you accept (or make a draft, or use the sheet's id) with “put the game files in the archive” ticked, each gets the next free build id and becomes a download of the <?= $mod ? 'mod (games.mare.by/m/…)' : 'game' ?>. Rejecting or deleting the submission deletes them.</p>
+      <table class="list">
+        <tr><th>File</th><th>Size</th><th>Platform</th><th>Version</th><th>MD5</th><th></th></tr>
+<?php foreach ($d['files'] as $f): ?>
+        <tr><td><a href="sub-file.php?sub=<?= (int)$sub['id'] ?>&amp;token=<?= h($f['token']) ?>" title="Download it to check it"><?= h($f['name']) ?></a></td><td class="nowrap"><?= h(number_format($f['size'] / 1048576, 1)) ?> MB</td><td><?= h($f['label'] !== '' ? $f['label'] : '—') ?></td><td><?= h($f['version'] !== '' ? $f['version'] : '—') ?><?php $fd = (array)($f['details'] ?? []); $extra = array_filter([!empty($fd['recommended']) ? '★ recommended' : '', DOWNLOAD_ARCHES[$fd['arch'] ?? ''] ?? '']); if ($extra): ?> <span class="muted">[<?= h(implode(' · ', $extra)) ?>]</span><?php endif ?></td><td><code><?= h($f['md5']) ?></code></td>
+          <td class="nowrap"><a class="button small" href="sub-file.php?sub=<?= (int)$sub['id'] ?>&amp;token=<?= h($f['token']) ?>">Download</a>
+            <form method="post" class="inline-act"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= (int)$sub['id'] ?>"><input type="hidden" name="token" value="<?= h($f['token']) ?>"><button class="small danger" name="do" value="sub-file-delete" data-confirm="Delete <?= h($f['name']) ?> from the waiting folder?">Delete</button></form></td></tr>
+<?php endforeach ?>
+      </table>
+<?php endif ?>
+<?php if (!empty($d['filesArchived'])): ?>
+      <p>In the archive: <?= h(implode('; ', (array)$d['filesArchived'])) ?></p>
+<?php endif ?>
+<?php if (!empty($d['filesDeleted'])): ?>
+      <p class="muted"><?= (int)$d['filesDeleted'] ?> file(s) deleted from the waiting folder (the submission was rejected).</p>
+<?php endif ?>
+    </div>
+<?php endif ?>
+<?php
+}
+
+require_once __DIR__ . '/../inc/correction_drafts.php';
 require __DIR__ . '/../inc/admin_ui.php';
 
 header('X-Robots-Tag: noindex, nofollow');
@@ -154,11 +210,43 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $st = $pdo->prepare('SELECT * FROM submissions WHERE id = ?');
                 $st->execute([$id]);
                 $sub = $st->fetch();
-                if (!$sub || !in_array($sub['kind'], ['game', 'mod'], true) || $sub['status'] !== 'open') { $_SESSION['admin_flash'] = 'Only an open new game or mod can be edited first.'; break; }
+                if ($sub && $sub['kind'] === 'modedit' && $sub['status'] === 'open') {
+                    // a mod correction: the same, edited in the mod editor (admin/mods.php)
+                    $sd = json_decode($sub['data'], true) ?: [];
+                    $base = null;
+                    foreach (all_mods() as $mm) if ('m' . $mm['id'] === (string)$sub['game_id']) $base = $mm;
+                    if (!$base) { $_SESSION['admin_flash'] = 'The mod of this correction no longer exists.'; break; }
+                    if (empty($sd['draft']['json']) || !empty($_POST['fresh'])) {
+                        $sd['draft'] = ['modedit' => (string)$base['id'], 'base' => $base, 'json' => build_mod_json($sd['changes'] ?? [], $base)];
+                    }
+                    $sd['draft']['stars'] = max(0, min(20, (int)($_POST['stars'] ?? 1)));
+                    $sd['draft']['badge'] = (string)($_POST['badge'] ?? '');
+                    $sd['draft']['reply'] = mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500);
+                    $pdo->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sd, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]);
+                    header('Location: mods.php?id=' . urlencode((string)$base['id']) . '&subdraft=' . $id); exit;
+                }
+                if ($sub && $sub['kind'] === 'edit' && $sub['status'] === 'open') {
+                    // a correction: the game as it would become, kept with the submission (not in games.json);
+                    // edited in the game editor, then on accept the changes made there go into the game
+                    $sd = json_decode($sub['data'], true) ?: [];
+                    $base = all_games()[(string)$sub['game_id']] ?? null;
+                    if (!$base) { $_SESSION['admin_flash'] = 'The game of this correction no longer exists.'; break; }
+                    if (empty($sd['draft']['json']) || !empty($_POST['fresh'])) {
+                        $sd['draft'] = ['edit' => (string)$base['id'], 'base' => $base,
+                            'json' => game_add_links(build_game_json($sd['changes'] ?? [], $base), (array)($sd['addLinks'] ?? []))];
+                    }
+                    $sd['draft']['stars'] = max(0, min(20, (int)($_POST['stars'] ?? 1)));
+                    $sd['draft']['badge'] = (string)($_POST['badge'] ?? '');
+                    $sd['draft']['reply'] = mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500);
+                    $pdo->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sd, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]);
+                    header('Location: games.php?id=' . urlencode((string)$base['id']) . '&subdraft=' . $id); exit;
+                }
+                if (!$sub || !in_array($sub['kind'], ['game', 'mod'], true) || $sub['status'] !== 'open') { $_SESSION['admin_flash'] = 'Only an open new game, mod or game correction can be edited first.'; break; }
                 $isModDraft = $sub['kind'] === 'mod';
                 $dWord = $isModDraft ? 'mod' : 'game';
                 $sd = json_decode($sub['data'], true) ?: [];
                 $draftId = (string)($sd['draft'][$dWord] ?? '');
+                if (!admin_draft_is_own($id, $sub['kind'], $dWord, $draftId)) $draftId = ''; // that id is another submission's draft now
                 if ($draftId === '' || !isset(($isModDraft ? all_mods() : all_games())[$draftId])) {
                     try {
                         if ($isModDraft) {
@@ -192,7 +280,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $sd['draft'] = [$dWord => $draftId, 'stars' => max(0, min(20, (int)($_POST['stars'] ?? 0))), 'badge' => (string)($_POST['badge'] ?? ''), 'reply' => mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500)];
                 $pdo->prepare('UPDATE submissions SET data = ? WHERE id = ?')->execute([json_encode($sd, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $id]);
                 $_SESSION['admin_flash'] = 'Draft ' . $dWord . ' #' . $draftId . ' made (hidden). Edit it, upload builds, and save; then accept the submission to put it on the site.'
-                    . (!empty($sd['files']) ? ' The ' . count($sd['files']) . ' game file(s) sent with it get their build ids when you accept the submission.' : '');
+                    . (!empty($sd['files']) ? ' The ' . count($sd['files']) . ' ' . $dWord . ' file(s) sent with it are under Downloads in the editor; they get their build ' . ($isModDraft ? 'numbers' : 'ids') . ' when you accept the submission.' : '');
                 header('Location: ' . ($isModDraft ? 'mods' : 'games') . '.php?id=' . urlencode($draftId) . '&sub=' . $id); exit;
             case 'sub-file-delete':
                 // one waiting game file of a submission: deleted from the file server
@@ -212,7 +300,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 }
                 // from the draft's editor: back there
                 $back = (string)($_POST['back'] ?? '');
-                header('Location: ' . (preg_match('#^games\.php\?id=[\w%-]+$#', $back) ? $back : './?view=submission&id=' . $id)); exit;
+                header('Location: ' . (preg_match('#^(games|mods)\.php\?id=[\w%-]+(&subdraft=\d+)?$#', $back) ? $back : './?view=submission&id=' . $id)); exit;
             case 'sub-into':
                 // a new game that is on the site already: it becomes a correction of that game,
                 // with the chosen fields (then it's reviewed and accepted like any correction)
@@ -280,6 +368,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     $dWord = $isModDraft ? 'mod' : 'game';
                     $draftId = in_array($sub['kind'], ['game', 'mod'], true) ? (string)($sdDraft['draft'][$dWord] ?? '') : '';
                     if ($draftId !== '' && !isset(($isModDraft ? all_mods() : all_games())[$draftId])) $draftId = ''; // the draft was deleted
+                    if ($draftId !== '' && !admin_draft_is_own($id, $sub['kind'], $dWord, $draftId)) $draftId = ''; // deleted, and its id is another submission's draft now
                     if ($draftId !== '' && $isModDraft) {
                         // a mod edited first as a draft (sub-draft): that mod is the one
                         $newModId = (int)$draftId;
@@ -287,6 +376,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         $mdata['bases'] = (object)($mdata['bases'] ?? []);
                         foreach ($mdata['mods'] as &$dm) {
                             if ((string)$dm['id'] !== $draftId) continue;
+                            if ($accepted && !empty($sdDraft['files']) && !empty($_POST['files_to_archive'])) {
+                                $dm = admin_sub_files($dm, $id, $mdata['mods'], $pubNote, true);
+                                $modFiles = true;
+                            }
                             if ($accepted && !empty($_POST['publish'])) {
                                 $dm = set_game_visibility($dm, 'site');
                                 $published = (string)$dm['title'];
@@ -296,7 +389,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         }
                         unset($dm);
                         $mdata['mods'] = array_values(array_filter($mdata['mods']));
-                        if ($published !== '' || (!$accepted && !empty($_POST['drop_draft']))) {
+                        if ($published !== '' || !empty($modFiles) || (!$accepted && !empty($_POST['drop_draft']))) {
                             save_content('mods', $mdata, ($accepted ? 'Published' : 'Deleted the draft of') . ' submission #' . $id . ' (mod #' . $draftId . ')');
                         }
                     } elseif ($draftId !== '') {
@@ -349,20 +442,22 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                                         $missing = 0;
                                         $items = submission_shot_items($base, $sd['shots'], $missing);
                                         if (!$items) throw new RuntimeException('none of the suggested pictures can be found anymore');
-                                        $m = build_mod_json($sd['changes'] ?? [], $base);
+                                        $m = correction_apply($base, $sd, fn($c) => build_mod_json($sd['changes'] ?? [], $c));
                                         $paths = save_folder_shots(MOD_SHOT_FOLDER, (int)$base['id'], $items);
                                         $m['thumbnail'] = $paths[0];
                                         $m['screenshots'] = array_slice($paths, 1);
                                         if ($missing) $pubNote = " Note: $missing of the suggested pictures didn't exist anymore and were left out.";
                                     } else {
                                         $paths = publish_submission_images($sd['images'] ?? [], MOD_SHOT_FOLDER . '/' . $base['id'], count(mod_shots($base)));
-                                        $m = build_mod_json($sd['changes'] ?? [], $base, null, $paths);
+                                        $m = correction_apply($base, $sd, fn($c) => build_mod_json($sd['changes'] ?? [], $c));
+                                        if ($paths) $m = build_mod_json([], $m, null, $paths); // the new pictures, at the end
                                     }
-                                    $mdata['mods'][$idx] = $m;
+                                    $mdata['mods'][$idx] = admin_sub_files($m, $id, $mdata['mods'], $pubNote, true);
                                 } else {
                                     $newModId = next_mod_id($mdata['mods']);
                                     $paths = publish_submission_images($sd['images'] ?? [], MOD_SHOT_FOLDER . '/' . $newModId, 0);
                                     $m = build_mod_json($sd['values'] ?? [], null, $newModId, $paths);
+                                    $m = admin_sub_files($m, $id, $mdata['mods'], $pubNote, true);
                                     $mdata['mods'][] = $m;
                                     $published = $m['title'];
                                     $what = 'Published submission #' . $id . ' as mod #' . $newModId . ' ' . $m['title'];
@@ -380,7 +475,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                                     $missing = 0;
                                     $items = submission_shot_items($base, $sd['shots'], $missing);
                                     if (!$items) throw new RuntimeException('none of the suggested pictures can be found anymore');
-                                    $g = game_add_links(build_game_json($sd['changes'] ?? [], $base), (array)($sd['addLinks'] ?? []));
+                                    $g = admin_correction_game($base, $sd);
                                     $g = admin_sub_files($g, $id, $content['games'], $pubNote);
                                     [$g['thumbnail'], $g['screenshots'], $sb] = save_game_shots($base, $items, shot_folder_users($content['games']));
                                     $content['games'][$idx] = $g;
@@ -390,7 +485,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                                     // older corrections: new pictures are added at the end
                                     $start = count($base['screenshots'] ?? []) + 1;
                                     $paths = publish_submission_images($sd['images'] ?? [], game_image_folder($base), $start);
-                                    $content['games'][$idx] = admin_sub_files(game_add_links(build_game_json($sd['changes'] ?? [], $base, null, $paths), (array)($sd['addLinks'] ?? [])), $id, $content['games'], $pubNote);
+                                    $g = admin_correction_game($base, $sd);
+                                    if ($paths) $g = build_game_json([], $g, null, $paths); // the new pictures, at the end
+                                    $content['games'][$idx] = admin_sub_files($g, $id, $content['games'], $pubNote);
                                     save_content('games', $content, $what);
                                 }
                             } elseif ($sub['kind'] === 'resource') {
@@ -489,8 +586,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         'reply' => mb_substr(trim((string)($_POST['reply'] ?? '')), 0, 500), 'notified' => $uid > 0,
                         'rewards' => implode(' and ', $rewards), 'by' => admin_who(), 'member' => $member, 'published' => $published !== '',
                     ]);
-                    if ($draftId !== '' && $accepted && $published === '') $_SESSION['admin_flash'] = 'Accepted. ' . ucfirst($dWord) . ' #' . $draftId . ' stays hidden: put it on the site in ' . ($isModDraft ? 'Admin → Mods (Visibility).' : 'Admin → Games (Visibility).');
-                    elseif ($draftId !== '') $_SESSION['admin_flash'] = $accepted ? 'Accepted and put ' . $dWord . ' #' . $draftId . ' “' . $published . '” on the site.' : 'Marked as rejected' . (!empty($_POST['drop_draft']) ? ', and the draft ' . $dWord . ' #' . $draftId . ' was deleted.' : '; the draft ' . $dWord . ' #' . $draftId . ' stays (hidden).');
+                    if ($draftId !== '' && $accepted && $published === '') $_SESSION['admin_flash'] = 'Accepted. ' . ucfirst($dWord) . ' #' . $draftId . ' stays hidden: put it on the site in ' . ($isModDraft ? 'Admin → Mods (Visibility).' : 'Admin → Games (Visibility).') . $pubNote;
+                    elseif ($draftId !== '') $_SESSION['admin_flash'] = $accepted ? 'Accepted and put ' . $dWord . ' #' . $draftId . ' “' . $published . '” on the site.' . $pubNote : 'Marked as rejected' . (!empty($_POST['drop_draft']) ? ', and the draft ' . $dWord . ' #' . $draftId . ' was deleted.' : '; the draft ' . $dWord . ' #' . $draftId . ' stays (hidden).');
                     else $_SESSION['admin_flash'] = !$accepted ? 'Marked as rejected.'
                         : ($published !== '' ? "Accepted and published “{$published}” to " . ($sub['kind'] === 'resource' ? 'resources.json.' : (in_array($sub['kind'], ['mod', 'modedit'], true) ? 'mods.json.' : 'games.json.')) . $pubNote
                             : 'Marked as accepted. Don\'t forget to put it in ' . ($sub['kind'] === 'resource' ? 'resources.json!' : (in_array($sub['kind'], ['mod', 'modedit'], true) ? 'the mods (Admin → Mods)!' : 'games.json!')));
@@ -712,14 +809,21 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
       <textarea class="json" readonly rows="18"><?= h(json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) ?></textarea></details>
     </div>
     <?php endif ?>
+<?php admin_files_panel($sub, $d, $csrf, true); ?>
     <?php
       // edited first as a draft? (Admin → Mods, hidden until accepted here)
       $draft = !$isEdit ? ($d['draft'] ?? null) : null;
-      $draftMod = $draft ? ($allM[(string)($draft['mod'] ?? '')] ?? null) : null;
+      $draftMod = $draft && admin_draft_is_own((int)$sub['id'], 'mod', 'mod', (string)($draft['mod'] ?? '')) ? ($allM[(string)($draft['mod'] ?? '')] ?? null) : null;
+      // a mod correction edited first in the mod editor ("Edit before accepting")
+      $corrDraft = $isEdit && !empty($d['draft']['json']) ? $d['draft'] : null;
+      if ($corrDraft) $draft = $corrDraft;
     ?>
     <div class="panel">
       <?php if ($sub['status'] === 'open'): ?>
       <h3>Decision</h3>
+<?php if ($corrDraft): ?>
+      <p class="flash">Edited before accepting: on accept, <strong>the changes made in the editor</strong> go into mod #<?= h((string)$corrDraft['modedit']) ?> (instead of the fields above; changes made to the mod since then stay). · <a href="mods.php?id=<?= h((string)$corrDraft['modedit']) ?>&amp;subdraft=<?= (int)$sub['id'] ?>">edit it further →</a></p>
+<?php endif ?>
 <?php if ($draftMod): ?>
       <p class="flash">Draft: <strong>mod #<?= h((string)$draftMod['id']) ?> <?= h($draftMod['title']) ?></strong> (<?= h(strtolower(GAME_VISIBILITY[game_visibility($draftMod)])) ?>) · <a href="mods.php?id=<?= h((string)$draftMod['id']) ?>&amp;sub=<?= (int)$sub['id'] ?>">edit it, upload builds →</a></p>
 <?php endif ?>
@@ -734,12 +838,19 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
         <?php else: ?><p class="muted">Sent without an account, so no stars or badges.</p><?php endif ?>
 <?php if ($draftMod): ?>
         <label class="check"><input type="checkbox" name="publish" value="1" checked> On accept: put mod #<?= h((string)$draftMod['id']) ?> on the site (unticked: it stays hidden)</label>
+<?php if (!empty($d['files'])): ?>
+        <label class="check"><input type="checkbox" name="files_to_archive" value="1" checked> On accept: put the <?= count($d['files']) ?> mod file(s) in the archive (each gets the next mod build number and becomes a download of mod #<?= h((string)$draftMod['id']) ?>)</label>
+<?php endif ?>
         <label class="check"><input type="checkbox" name="drop_draft" value="1" checked> On reject: delete the draft mod #<?= h((string)$draftMod['id']) ?></label>
         <div class="row"><button name="do" value="sub-accept">✓ Accept</button><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
 <?php else: ?>
         <label class="check"><input type="checkbox" name="publish" value="1" checked> Publish it to the mods right away<?= $paths ? ' (with the pictures in ' . MOD_SHOT_FOLDER . '/' . $mid . '/)' : '' ?>. You can still edit it afterwards in Admin → Mods.</label>
-        <div class="row"><button name="do" value="sub-accept">✓ Accept</button><?php if (!$isEdit): ?><button name="do" value="sub-draft" title="Makes it a hidden mod in Admin → Mods first: edit it, upload builds, then come back here to accept">✎ Edit before publishing</button><?php endif ?><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
+<?php if (!empty($d['files'])): ?>
+        <label class="check"><input type="checkbox" name="files_to_archive" value="1" checked> Put the <?= count($d['files']) ?> mod file(s) in the archive (each gets the next mod build number and becomes a download)</label>
+<?php endif ?>
+        <div class="row"><button name="do" value="sub-accept">✓ Accept</button><?php if (!$isEdit): ?><button name="do" value="sub-draft" title="Makes it a hidden mod in Admin → Mods first: edit it, upload builds, then come back here to accept">✎ Edit before publishing</button><?php elseif (!$corrDraft): ?><button name="do" value="sub-draft" title="Opens the mod with this correction in the mod editor: change what you like and save, then come back here to accept">✎ Edit before accepting</button><?php endif ?><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
 <?php if (!$isEdit): ?>        <p class="muted">“Edit before publishing”: the mod is made hidden (with the pictures), so you can change everything and upload builds in the mod editor. It gets its id now. Then accept it here.</p>
+<?php elseif (!$corrDraft): ?>        <p class="muted">“Edit before accepting”: the mod opens in the editor with this correction in it (its pictures and files too). What you save there is kept with the submission; the mod on the site only changes when you accept here.</p>
 <?php endif ?>
 <?php endif ?>
       </form>
@@ -868,28 +979,7 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
       <?php endif ?>
     </div>
 
-<?php if (!empty($d['files']) || !empty($d['filesArchived']) || !empty($d['filesDeleted'])): ?>
-    <div class="panel">
-      <h3>Game files <span class="muted">sent with the submission</span></h3>
-<?php if (!empty($d['files'])): ?>
-      <p class="muted">Waiting on the file server (<?= h(submit_pending_path()) ?>), without a build id. When you accept (or make a draft, or use the sheet's id) with “put the game files in the archive” ticked, each gets the next free build id and becomes a download of the game. Rejecting or deleting the submission deletes them.</p>
-      <table class="list">
-        <tr><th>File</th><th>Size</th><th>Platform</th><th>Version</th><th>MD5</th><th></th></tr>
-<?php foreach ($d['files'] as $f): ?>
-        <tr><td><a href="sub-file.php?sub=<?= (int)$sub['id'] ?>&amp;token=<?= h($f['token']) ?>" title="Download it to check it"><?= h($f['name']) ?></a></td><td class="nowrap"><?= h(number_format($f['size'] / 1048576, 1)) ?> MB</td><td><?= h($f['label'] !== '' ? $f['label'] : '—') ?></td><td><?= h($f['version'] !== '' ? $f['version'] : '—') ?></td><td><code><?= h($f['md5']) ?></code></td>
-          <td class="nowrap"><a class="button small" href="sub-file.php?sub=<?= (int)$sub['id'] ?>&amp;token=<?= h($f['token']) ?>">Download</a>
-            <form method="post" class="inline-act"><input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="id" value="<?= (int)$sub['id'] ?>"><input type="hidden" name="token" value="<?= h($f['token']) ?>"><button class="small danger" name="do" value="sub-file-delete" data-confirm="Delete <?= h($f['name']) ?> from the waiting folder?">Delete</button></form></td></tr>
-<?php endforeach ?>
-      </table>
-<?php endif ?>
-<?php if (!empty($d['filesArchived'])): ?>
-      <p>In the archive: <?= h(implode('; ', (array)$d['filesArchived'])) ?></p>
-<?php endif ?>
-<?php if (!empty($d['filesDeleted'])): ?>
-      <p class="muted"><?= (int)$d['filesDeleted'] ?> file(s) deleted from the waiting folder (the submission was rejected).</p>
-<?php endif ?>
-    </div>
-<?php endif ?>
+<?php admin_files_panel($sub, $d, $csrf, false); ?>
 
 <?php if ($isEdit && (!empty($d['addLinks']) || !empty($d['wasNewGame']))): ?>
     <div class="panel">
@@ -1069,7 +1159,7 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
     <?php if ($json): ?>
     <div class="panel">
       <h3><?= $isEdit ? 'Updated entry for games.json' : 'New entry for games.json' ?></h3>
-      <p class="muted"><?= $isEdit ? 'Replace the game with id ' . h($gid) . ' in data/games.json with this.' : 'Add this to the "games" list in data/games.json. Check that id ' . $nextId . ' is still free, and add mirrors/screenshots if you have them.' ?></p>
+      <p class="muted"><?= $isEdit ? 'Replace the game with id ' . h($gid) . ' in data/games.json with this.' : 'Accepting adds this for you, with the next id from the Google Sheet (' . $nextId . ' here is only a guess from the site). By hand: add it to the "games" list in data/games.json with that id.' ?></p>
       <textarea class="json" readonly rows="18"><?= h(json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) ?></textarea>
     </div>
     <?php endif ?>
@@ -1077,11 +1167,17 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
     <?php
       // edited first as a draft? (Admin → Games, hidden until accepted here)
       $draft = !$isEdit ? ($d['draft'] ?? null) : null;
-      $draftGame = $draft ? (all_games()[(string)$draft['game']] ?? null) : null;
+      $draftGame = $draft && admin_draft_is_own((int)$sub['id'], 'game', 'game', (string)($draft['game'] ?? '')) ? (all_games()[(string)($draft['game'] ?? '')] ?? null) : null;
+      // a correction edited first in the game editor ("Edit before accepting")
+      $corrDraft = $isEdit && !empty($d['draft']['json']) ? $d['draft'] : null;
+      if ($corrDraft) $draft = $corrDraft;
     ?>
     <div class="panel">
       <?php if ($sub['status'] === 'open'): ?>
       <h3>Decision</h3>
+<?php if ($corrDraft): ?>
+      <p class="flash">Edited before accepting: on accept, <strong>the changes made in the editor</strong> go into game #<?= h((string)$corrDraft['edit']) ?> (instead of the fields above; changes made to the game since then stay). · <a href="games.php?id=<?= h((string)$corrDraft['edit']) ?>&amp;subdraft=<?= (int)$sub['id'] ?>">edit it further →</a></p>
+<?php endif ?>
 <?php if ($draftGame): ?>
       <p class="flash">Draft: <strong>game #<?= h((string)$draftGame['id']) ?> <?= h($draftGame['title']) ?></strong> (<?= h(strtolower(GAME_VISIBILITY[game_visibility($draftGame)])) ?>) · <a href="games.php?id=<?= h((string)$draftGame['id']) ?>&amp;sub=<?= (int)$sub['id'] ?>">edit it, upload builds →</a></p>
 <?php endif ?>
@@ -1107,8 +1203,9 @@ $form = function (string $do, int $id, string $label, string $view, bool $danger
 <?php if (!empty($d['files'])): ?>
         <label class="check"><input type="checkbox" name="files_to_archive" value="1" checked> Put the <?= count($d['files']) ?> game file(s) in the archive (each gets the next build id and becomes a download)</label>
 <?php endif ?>
-        <div class="row"><button name="do" value="sub-accept">✓ Accept</button><?php if (!$isEdit): ?><button name="do" value="sub-draft" title="Makes it a hidden game in Admin → Games first: edit it, upload builds, then come back here to accept">✎ Edit before publishing</button><?php endif ?><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
+        <div class="row"><button name="do" value="sub-accept">✓ Accept</button><?php if (!$isEdit): ?><button name="do" value="sub-draft" title="Makes it a hidden game in Admin → Games first: edit it, upload builds, then come back here to accept">✎ Edit before publishing</button><?php elseif (!$corrDraft): ?><button name="do" value="sub-draft" title="Opens the game with this correction in the game editor: change what you like and save, then come back here to accept">✎ Edit before accepting</button><?php endif ?><button name="do" value="sub-reject" class="danger">✗ Reject</button></div>
 <?php if (!$isEdit): ?>        <p class="muted">“Edit before publishing”: the game is made hidden (with the pictures), so you can change everything and upload builds in the game editor. It gets its id now (also in the sheet). Then accept it here.</p>
+<?php elseif (!$corrDraft): ?>        <p class="muted">“Edit before accepting”: the game opens in the editor with this correction in it. What you save there is kept with the submission; the game on the site only changes when you accept here. New pictures of the correction are added on accept.</p>
 <?php endif ?>
 <?php endif ?>
       </form>

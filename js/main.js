@@ -169,6 +169,40 @@ function normalizeListData(data, key) {
   return list;
 }
 
+/* Platform icons beside a platform's name in the popup: the same as platform_icon() in
+   inc/version_fields.php (Font Awesome Free icons in assets/platforms/, drawn by css/style.css) */
+const PLATFORM_ICON_RULES = [
+  [/\bvr\b|oculus|quest/, "vr-cardboard"],
+  [/source/, "code"],
+  [/flash|swf/, "bolt"],
+  [/\bweb\b|browser|html/, "globe"],
+  [/roblox/, "cube"],
+  [/android/, "android"],
+  [/\bios\b|iphone|ipad|osx|mac/, "apple"],
+  [/playstation|\bps\d|psp|vita/, "playstation"],
+  [/xbox/, "xbox"],
+  [/\bds\b|3ds|gba|game ?boy|switch|snes|nes\b|n64|nintendo|wii|console|sega|genesis/, "gamepad"],
+  [/linux|steam ?deck|ubuntu/, "linux"],
+  [/windows|\bwin\b|\bpc\b|desktop|exe/, "windows"],
+];
+/* The fixed order of platforms (as platform_rank() in inc/bootstrap.php): Windows, Mac, Linux, the others, Source code last */
+function platformRank(label) {
+  const k = String(label || "").trim().toLowerCase();
+  if (k === "" || k === "download") return 1000;
+  if (k.startsWith("win")) return 0;
+  if (k.startsWith("mac") || k.startsWith("osx") || k === "os x") return 1;
+  if (k.startsWith("linux")) return 2;
+  if (k.startsWith("source")) return 99;
+  return 50;
+}
+const sortPlatforms = (list) => list.map((p, i) => [p, i]).sort((a, b) => (platformRank(a[0]) - platformRank(b[0])) || (a[1] - b[1])).map((x) => x[0]);
+
+function platformIcon(label) {
+  const low = String(label || "").trim().toLowerCase();
+  const hit = PLATFORM_ICON_RULES.find(([re]) => re.test(low));
+  return `<span class="platform-icon platform-icon--${hit ? hit[1] : "download"}" aria-hidden="true"></span>`;
+}
+
 // downloads per platform (game page and popup): picking a version shows its download buttons
 document.addEventListener("change", (e) => {
   const select = e.target;
@@ -190,23 +224,55 @@ function showDownloadCount(platform) {
   count.hidden = n === "";
 }
 
-// popup: the archive's download counts per version (inc/archive_counts.php via api/archive-counts.php)
-async function fillDownloadCounts(container) {
-  const builds = new Set();
-  container.querySelectorAll("[data-builds]").forEach((p) => p.dataset.builds.split(",").filter(Boolean).forEach((b) => builds.add(b)));
-  if (!builds.size) return;
+/* The build a download is, for counting it (as download_build_key() in inc/bootstrap.php):
+   "g:<archive build id>" (its Flash Play too), "m:<mod build>", "u:<link>" */
+function buildKey(d) {
+  const u = String((d && d.url) || "").trim();
+  let m = /^(?:https?:\/\/)?(?:games\.mare\.by\/|flash\.mare\.by\/g\?id=)(\d+)$/i.exec(u);
+  if (m) return "g:" + m[1];
+  m = /^(?:https?:\/\/)?games\.mare\.by\/m\/(\d+)$/i.exec(u);
+  if (m) return "m:" + m[1];
+  return u ? "u:" + u.slice(0, 300) : "";
+}
+const buildsOfPanel = (p) => { try { return JSON.parse(p.dataset.builds || "[]"); } catch { return []; } };
+
+// popup: the downloads per version (counted per build on the site, api/build-counts.php)
+async function fillDownloadCounts(container, gameId) {
+  if (gameId == null || !container.querySelector("[data-builds]")) return;
   let counts = {};
   try {
-    const res = await fetch(`/api/archive-counts.php?builds=${[...builds].join(",")}`);
+    const res = await fetch(`/api/build-counts.php?game=${encodeURIComponent(gameId)}`);
     if (res.ok) counts = (await res.json()).counts || {};
   } catch { return; }
   container.querySelectorAll("[data-dl-platform]").forEach((platform) => {
     platform.querySelectorAll("[data-builds]").forEach((p) => {
-      const ids = p.dataset.builds.split(",").filter((b) => b in counts);
-      if (!ids.length) return;
-      p.dataset.downloads = ids.reduce((sum, b) => sum + counts[b], 0).toLocaleString("en-US");
+      const n = buildsOfPanel(p).reduce((sum, b) => sum + (counts[b] || 0), 0);
+      if (n > 0) p.dataset.downloads = n.toLocaleString("en-US");
     });
     showDownloadCount(platform);
+    // all its versions together (a build counts once), as game.php shows it
+    const total = platform.querySelector("[data-dl-total]");
+    if (total) {
+      const ids = new Set();
+      platform.querySelectorAll("[data-builds]").forEach((p) => buildsOfPanel(p).forEach((b) => ids.add(b)));
+      const n = [...ids].reduce((sum, b) => sum + (counts[b] || 0), 0);
+      if (n > 0) {
+        total.querySelector("b").textContent = n.toLocaleString("en-US");
+        total.hidden = false;
+      }
+    }
+    // "most downloads first": sort the version list by the counts (a recommended version stays first) and show the top one
+    const select = platform.querySelector("[data-dl-select]");
+    if (select && platform.dataset.dlOrder === "downloads") {
+      const num = (o) => { const p = platform.querySelector(`[data-dl-panel="${o.value}"]`); return p && p.dataset.downloads ? Number(p.dataset.downloads.replace(/,/g, "")) : -1; };
+      const opts = [...select.options].map((o, i) => ({ o, i, n: num(o), rec: o.hasAttribute("data-recommended") }));
+      opts.sort((a, b) => (b.rec - a.rec) || (b.n - a.n) || (a.i - b.i));
+      opts.forEach(({ o }, i) => {
+        o.dataset.name = o.dataset.base + (o.hasAttribute("data-recommended") ? " (recommended)" : i === 0 && opts[0].n >= 0 ? " (most downloaded)" : "");
+        select.appendChild(o);
+      });
+      if (select.value !== opts[0].o.value) { select.value = opts[0].o.value; select.dispatchEvent(new Event("change", { bubbles: true })); }
+    }
     // the counts in the version list too
     platform.querySelectorAll("[data-dl-select] option").forEach((o) => {
       const p = platform.querySelector(`[data-dl-panel="${o.value}"]`);
@@ -1028,13 +1094,14 @@ function initGameDetailPanel(options = {}) {
       const isPlay = (d) => d._type === "web" || /^\s*play\b/i.test(d.buttonText || "");
       // Flash games on flash.mare.by: "Play" opens the game page, which shows the player
       const playHere = (d) => isPlay(d) && item.id != null && embeddablePlayUrl(d.url) && canEmbedPlayer();
-      const trackAttr = (d) => (d._type === "source" || item.id == null ? "" : ` data-track="${isPlay(d) ? "play" : "download"}" data-track-game="${escapeHtml(String(item.id))}"`);
+      // a mirror counts for the same build (data-track-build, api/track.php)
+      const trackAttr = (d) => (d._type === "source" || item.id == null ? "" : ` data-track="${isPlay(d) ? "play" : "download"}" data-track-game="${escapeHtml(String(item.id))}" data-track-build="${escapeHtml(buildKey(d))}"`);
       const rowHtml = (d) => `
       <div class="download-row" data-version="${escapeHtml(`${d.version || ""} ${d.label || ""}`.toLowerCase())}">
       <div class="download-row__btns">
       ${playHere(d)
         ? `<a class="download-row__btn" href="${gamePath(item)}#play"${trackAttr(d)}>${d.buttonText || DOWNLOAD_BUTTON_TEXT[d._type] || "Play"}</a>`
-        : `<a class="download-row__btn" href="${d.url}" target="_blank" rel="noopener noreferrer"${trackAttr(d)}>${d.buttonText || DOWNLOAD_BUTTON_TEXT[d._type] || "Download"}</a>`}
+        : `<a class="download-row__btn" href="${d.url}" target="_blank" rel="noopener noreferrer"${trackAttr(d)}>${d.buttonText || DOWNLOAD_BUTTON_TEXT[d._type] || "Download"}${d.arch === "32" || d.arch === "64" ? ` <span class="download-row__btn-arch">${d.arch}-bit</span>` : ""}</a>`}
       ${(d.mirrors || []).map((m) => `
         <a class="download-row__btn download-row__btn--mirror" href="${m.url}" target="_blank" rel="noopener noreferrer" title="${m.label}"${trackAttr(d)}>${m.label}</a>
         `).join("")}
@@ -1042,6 +1109,7 @@ function initGameDetailPanel(options = {}) {
         <span class="download-row__info">
         <span class="download-row__label">${d.label}</span>
         ${d.version ? `<span class="download-row__version">${d.version}</span>` : ""}
+        ${d.arch === "32" || d.arch === "64" ? `<span class="download-row__arch">${d.arch}-bit</span>` : ""}
         </span>
         </div>
         `;
@@ -1053,6 +1121,10 @@ function initGameDetailPanel(options = {}) {
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(d);
       });
+      // Windows, Mac, Linux, the others, Source code last (as game.php)
+      const sortedGroups = sortPlatforms([...groups.keys()]).map((k) => [k, groups.get(k)]);
+      groups.clear();
+      sortedGroups.forEach(([k, v]) => groups.set(k, v));
       const versionName = (d) => {
         const v = String(d.version || "").trim();
         if (v) return v;
@@ -1060,29 +1132,36 @@ function initGameDetailPanel(options = {}) {
         return m ? `Build ${m[1]}` : "Download";
       };
       const platformHtml = (list) => {
+        // the game's order (game.php download_versions): newest first, most downloads (sorted once the
+        // counts are in, fillDownloadCounts) or as in the editor; a recommended version always first
+        const order = item.versionOrder || "";
         const byVersion = new Map();
-        [...list].reverse().forEach((d) => {
+        (order === "manual" ? [...list] : [...list].reverse()).forEach((d) => {
           const k = versionName(d).toLowerCase();
-          if (!byVersion.has(k)) byVersion.set(k, { name: versionName(d), rows: [] });
-          byVersion.get(k).rows.unshift(d);
+          if (!byVersion.has(k)) byVersion.set(k, { name: versionName(d), rows: [], recommended: false });
+          const v = byVersion.get(k);
+          if (order === "manual") v.rows.push(d); else v.rows.unshift(d);
+          if (d.recommended) v.recommended = true;
         });
-        const versions = [...byVersion.values()];
+        const versions = [...byVersion.values()].map((v, i) => ({ ...v, i }))
+          .sort((a, b) => (b.recommended - a.recommended) || (a.i - b.i));
+        const tagOf = (v, i) => (v.recommended ? " (recommended)" : i === 0 && versions.length > 1 && order === "" ? " (newest)" : "");
         const label = escapeHtml(String(list[0].label || "").trim() || "Download");
         const meta = versions.length === 1
           ? (String(versions[0].rows[0].version || "").trim() ? `<span class="dl-platform__version">${escapeHtml(versions[0].name)}</span>` : "")
           : `<span class="dl-platform__count">${versions.length} versions</span>`;
-        const head = `<div class="dl-platform__head"><span class="dl-platform__name">${label}</span><span class="dl-platform__meta">${meta}<span class="dl-platform__downloads" data-dl-downloads title="Downloads of this version from the archive" hidden>${DOWNLOAD_SVG} <b></b></span></span></div>`
+        const head = `<div class="dl-platform__head"><span class="dl-platform__name">${platformIcon(list[0].label)}${label}</span><span class="dl-platform__meta">${meta}${versions.length === 1 ? `<span class="dl-platform__downloads" data-dl-downloads title="Downloads of this version" hidden>${DOWNLOAD_SVG} <b></b></span>` : ""}${versions.length > 1 ? `<span class="dl-platform__total" data-dl-total title="Downloads of all ${label} versions together" hidden>${DOWNLOAD_SVG} <b></b> in total</span>` : ""}</span></div>`
           + (versions.length === 1 ? "" : `<select class="dl-platform__select" data-dl-select aria-label="${label} version">${versions.map((v, i) =>
-            `<option value="${i}" data-name="${escapeHtml(v.name)}${i === 0 ? " (newest)" : ""}">${escapeHtml(v.name)}${i === 0 ? " (newest)" : ""}</option>`).join("")}</select>`);
-        const buildsOf = (rows) => [...new Set(rows.map((d) => (/(?:games\.mare\.by\/|flash\.mare\.by\/g\?id=)(\d+)$/.exec(d.url || "") || [])[1]).filter(Boolean))].join(",");
+            `<option value="${i}" data-base="${escapeHtml(v.name)}"${v.recommended ? " data-recommended" : ""} data-name="${escapeHtml(v.name + tagOf(v, i))}">${escapeHtml(v.name + tagOf(v, i))}</option>`).join("")}</select>`);
+        const buildsOf = (rows) => escapeHtml(JSON.stringify([...new Set(rows.map(buildKey).filter(Boolean))]));
         const panels = versions.map((v, i) => `<div class="dl-version-panel" data-dl-panel="${i}" data-builds="${buildsOf(v.rows)}"${i ? " hidden" : ""}>${v.rows.map(rowHtml).join("")}</div>`).join("");
-        return `<div class="dl-platform" data-dl-platform>${head}${panels}</div>`;
+        return `<div class="dl-platform" data-dl-platform${order === "downloads" ? " data-dl-order=\"downloads\"" : ""}>${head}${panels}</div>`;
       };
       const severalVersions = [...groups.values()].some((list) => new Set(list.map((d) => versionName(d).toLowerCase())).size > 1);
       downloadsEl.innerHTML = author.map(rowHtml).join("")
         + (severalVersions ? `<p class="dl-tip">Doesn't a version work for you? Pick another one from the list and try that. The one with the most downloads usually works best.</p>` : "")
         + [...groups.values()].map(platformHtml).join("");
-      fillDownloadCounts(downloadsEl);
+      fillDownloadCounts(downloadsEl, item.id);
     }
 
 
@@ -1710,7 +1789,7 @@ function renderGameCard(item, opts = {}) {
       item.engine && item.engine !== "Unknown" ? item.engine : "",
       showPlaytime ? item.playtime : "",
       formatReleaseDate(item.releaseDate) || "",
-      ...(item.platforms || []),
+      ...sortPlatforms(item.platforms || []),
     ].filter(Boolean);
     const factsUnique = [...new Set(facts)];
     const allTags = sortTagsByPriority(tags.filter((t) => t && typeof t === "object")).slice(0, 10);
@@ -1900,7 +1979,7 @@ function initClickTracking() {
         keepalive: true,
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", "X-Requested-With": "pony-games" },
-        body: JSON.stringify({ game: a.dataset.trackGame, kind: a.dataset.track }),
+        body: JSON.stringify({ game: a.dataset.trackGame, kind: a.dataset.track, build: a.dataset.trackBuild || "" }),
       }).catch(() => {});
     } catch (err) {}
   });

@@ -116,7 +116,12 @@ const FIRST_ROW = 3;    // first game row
 // the columns the site uses: the header, or the label under it (lowercase)
 const SYNC_COLUMNS = ['id', "name's", 'version', 'platform', 'telegram', 'mare.by', 'status', 'engine', 'source link',
   'archive build id', 'age restriction', 'short description or pitch', 'common tags', 'creator(s) \\ publisher',
-  'release date', 'type', 'characters', 'playtime', 'added to the sheet', 'scrogne', 'windows logic', 'screenshots id'];
+  'release date', 'type', 'characters', 'playtime', 'added to the sheet', 'scrogne', 'windows logic', 'screenshots id',
+  // the rest of a version's row, kept on the site too (inc/version_fields.php)
+  'distributing platform', 'distributing', 'screenshots', 'developed for jam', 'languages', 'md5', 'additional information'];
+// the site's ★ per version ("yes" or empty): written by the site only (inc/sheet_source.php src_version_meta()).
+// Not in SYNC_COLUMNS: editing it in the sheet sends nothing to the site. Add a column with this header to use it.
+const RECOMMENDED_COLUMN = 'recommended';
 // sheet status -> status on the site (the same as in inc/sheet_source.php)
 const STATUS_GROUP = {
   'released': 'Released', 'beta': 'In Development', 'demo': 'In Development', 'concept': 'Upcoming',
@@ -142,13 +147,16 @@ const ALLOWED_TABS = ['site', 'mods'];
 // and an edit here goes to the site. One row per download; column A is the mod's id.
 const MODS_TAB = 'mods';
 // a mod's own info: the same in all its rows (an edit in one row is copied to the others)
-const MODS_SHARED = ['name', 'base game', 'status', 'game version', 'requires', 'age restriction', 'distributing', 'creator(s)',
-  'mod page', 'short description', 'description', 'install', 'tags', 'characters', 'release date', 'added', 'hidden'];
-// columns of the tab "mods" that get the dropdown chips of the same column in "source"
-const MODS_CHIPS = ['platform', 'status', 'age restriction', 'distributing', 'characters'];
+const MODS_SHARED = ['name', 'base game', 'age restriction', 'distributing', 'mod page', 'short description', 'install',
+  'characters', 'added', 'hidden'];
+// info a download (version) can have of its own; the mod's is in its first row. An edit in the first row goes
+// to the mod's other rows that had the same value (not to a row with its own value)
+const MODS_PER_DOWNLOAD = ['status', 'game version', 'requires', 'creator(s)', 'description', 'tags', 'release date'];
+// columns of the tab "mods" that get the dropdown chips of the same column in "source" ("platform" not: a mod's
+// download can run on several platforms, "windows, linux", which the one-choice dropdown of "source" refuses)
+const MODS_CHIPS = ['status', 'age restriction', 'distributing', 'characters'];
 // dropdowns in the tab "mods" where "source" has none (other values are allowed, they get a small warning mark)
 const MODS_LISTS = {
-  'platform': ['windows', 'web', 'flash', 'linux', 'OSX', 'android', 'ios', 'vr', 'source code'],
   'status': ['released', 'beta', 'demo', 'concept', 'discontinued', '?'],
   'age restriction': ['SFW', 'NSFW', '?'],
   'distributing': ['ftp', 'paid', 'subscribe', '?'],
@@ -225,7 +233,7 @@ const WIDTHS_ = {
   'cover picture': 110, 'pictures': 70, 'videos': 140,
   // the tab "mods"
   'name': 200, 'base game': 130, 'game version': 90, 'requires': 120, 'version': 80, 'label': 100, 'download link': 240,
-  'button text': 110, 'type': 80, 'creator(s)': 140, 'mod page': 200, 'install': 260, 'hidden': 60,
+  'type': 80, 'creator(s)': 140, 'mod page': 200, 'install': 260, 'hidden': 60,
   'distributing platform': 130, 'age restriction': 90, 'distributing': 85, 'platform': 110,
 };
 // coloured "chips" like the dropdowns in "source": [text, background, text colour]
@@ -361,8 +369,8 @@ function formatMods_(sheet, header, rows) {
       return [/^https?:\/\//.test(url) ? b.setLinkUrl(url).build() : b.build()];
     }));
   });
-  // dropdowns: the same chips as in "source" where it has that column (platform, status, age restriction,
-  // distributing, characters: colours and several choices), else a plain list
+  // dropdowns: the same chips as in "source" where it has that column (status, age restriction, distributing,
+  // characters), else a plain list; "platform" is plain text (several, comma between)
   const chipped = copyChips_(sheet, header, count, MODS_CHIPS);
   Object.keys(MODS_LISTS).forEach(function (name) {
     const c = col(name);
@@ -502,7 +510,7 @@ function exportGames_() {
     const id = cellText_(line[idCol], tz).trim();
     if (id === '') return;
     const values = {};
-    names.forEach(function (n, c) { if (n && (SYNC_COLUMNS.indexOf(n) !== -1 || n === 'additional information')) values[n] = cellText_(line[c], tz); });
+    names.forEach(function (n, c) { if (n && (SYNC_COLUMNS.indexOf(n) !== -1 || n === 'additional information' || n === RECOMMENDED_COLUMN)) values[n] = cellText_(line[c], tz); });
     if (!games[id]) { games[id] = { id: id, rows: [] }; order.push(id); }
     games[id].rows.push({ row: FIRST_ROW + i, values: values }); // row: the sheet's row number (shown when comparing)
   });
@@ -761,6 +769,21 @@ function onModsEdit_(e) {
   const all = sheet.getRange(1, 1, lastRow, lastCol).getValues();
   const idOf = function (r) { return cellText_(all[r][idCol], tz).trim(); };
 
+  // the mod's value of a per-download column edited in its first row: also in its rows that had the old value
+  if (first === last && e.range.getColumn() === e.range.getLastColumn() && MODS_PER_DOWNLOAD.indexOf(names[e.range.getColumn() - 1]) !== -1 && e.oldValue !== undefined) {
+    const c = e.range.getColumn();
+    const id = idOf(first - 1);
+    let firstRow = -1;
+    for (let r = 1; r < lastRow; r++) if (idOf(r) === id) { firstRow = r; break; }
+    if (id !== '' && firstRow === first - 1) {
+      const v = all[first - 1][c - 1];
+      for (let r = firstRow + 1; r < lastRow; r++) {
+        if (idOf(r) !== id || cellText_(all[r][c - 1], tz) !== String(e.oldValue)) continue;
+        sheet.getRange(r + 1, c).setValue(v);
+        all[r][c - 1] = v;
+      }
+    }
+  }
   // a mod's own info edited in one row: the same in its other rows
   for (let c = e.range.getColumn(); c <= e.range.getLastColumn(); c++) {
     if (MODS_SHARED.indexOf(names[c - 1]) === -1) continue;
@@ -979,10 +1002,17 @@ function newCell_(cur, ch, opts, col) {
  * A version's own details from the site (status, release date, age restriction, creators):
  * [column, value] pairs, only the filled ones. Creators: each name in the list's own spelling.
  */
+// columns with a list (comma between): each value in the dropdown's own spelling
+const LIST_COLUMNS = ['creator(s) \\ publisher', 'common tags', 'characters', 'languages'];
 const VERSION_META = [['status', 'status'], ['release', 'release date'], ['age', 'age restriction'], ['author', 'creator(s) \\ publisher']];
 function versionMeta_(b) {
-  return VERSION_META.filter(function (m) { return b[m[0]] !== undefined && b[m[0]] !== null && b[m[0]] !== ''; })
+  const out = VERSION_META.filter(function (m) { return b[m[0]] !== undefined && b[m[0]] !== null && b[m[0]] !== ''; })
     .map(function (m) { return [m[1], String(b[m[0]])]; });
+  // b.x: the rest of the row as the site has it, column => value (type, source link, engine, languages…)
+  Object.keys(b.x || {}).forEach(function (col) {
+    if (b.x[col] !== undefined && b.x[col] !== null && b.x[col] !== '') out.push([col, String(b.x[col])]);
+  });
+  return out;
 }
 /** A creators list for a cell with a dropdown (chips): each name as the list spells it */
 function listValue_(o, v) {
@@ -1149,14 +1179,34 @@ function applyChanges_(body) {
         if (c === -1 || formulas[r][c] || v === undefined || v === null || v === '') return;
         if (cellText_(values[r][c], tz) === String(v)) return;
         const o = opts(c);
-        const val = names[c] === 'creator(s) \\ publisher' ? listValue_(o, v) : dropdownValue_(o, v);
+        const val = LIST_COLUMNS.indexOf(names[c]) !== -1 ? listValue_(o, v) : dropdownValue_(o, v);
         if (val === null) return;
         sheet.getRange(r + 1, c + 1).setValue(cellValue_(val, names[c]));
         values[r][c] = val;
         n++;
       };
       const lC = col('source link');
-      const putMeta = function (r, b) { versionMeta_(b).forEach(function (m) { put(r, col(m[0]), m[1]); }); };
+      const putMeta = function (r, b) {
+        versionMeta_(b).forEach(function (m) { put(r, col(m[0]), m[1]); });
+        // "recommended": the site's ★ ("yes" or empty); also emptied when the site takes it away
+        const rc = col(RECOMMENDED_COLUMN);
+        if (b.recommended !== undefined && rc !== -1 && !formulas[r][rc] && cellText_(values[r][rc], tz) !== String(b.recommended)) {
+          sheet.getRange(r + 1, rc + 1).setValue(String(b.recommended));
+          values[r][rc] = String(b.recommended);
+          n++;
+        }
+      };
+      // a row of the game without a version yet (no build id, no version): a new version goes in there first,
+      // so the game's own row counts as a version (each such row only once)
+      const filled = {};
+      const emptyRow = function (link) {
+        const k = function (x) { return cellText_(values[x][kC], tz).trim(); };
+        const free = rows.filter(function (x) { return !filled[x] && blank_(k(x)) && (vC === -1 || blank_(cellText_(values[x][vC], tz))); });
+        const same = lC === -1 || !link ? [] : free.filter(function (x) { return cellText_(values[x][lC], tz).trim() === String(link); });
+        const r = same.length ? same[0] : free[0];
+        if (r !== undefined) filled[r] = true;
+        return r;
+      };
       builds.forEach(function (b) {
         const k = function (r) { return cellText_(values[r][kC], tz).trim(); };
         if (!b.build && b.link) {
@@ -1173,12 +1223,8 @@ function applyChanges_(body) {
           };
           let lr = b.edit || b.remove ? byLink(b.link) : undefined;
           if (lr === undefined && b.old_link) lr = byLink(b.old_link);
-          // the game's first version: the game's row that has no version yet (made when the game was added)
-          if (lr === undefined && b.fill_empty) {
-            const noVersion = function (x) { return blank_(k(x)) && (vC === -1 || blank_(cellText_(values[x][vC], tz))); };
-            lr = rows.filter(function (x) { return noVersion(x) && kl(x) === String(b.link); })[0];
-            if (lr === undefined) lr = rows.filter(noVersion)[0];
-          }
+          // a new version: the game's row that has no version yet, if there is one
+          if (lr === undefined && !b.edit && !b.remove) lr = emptyRow(b.link);
           // a changed download whose row isn't found (it was never in the sheet with its link): left alone
           if (lr === undefined && b.edit) { results.push({ id: id, note: 'no row with the link ' + (b.old_link || b.link) + ' for the changed download; not written' }); return; }
           if (b.remove) {
@@ -1228,11 +1274,14 @@ function applyChanges_(body) {
               values[r][c] = '';
               n++;
             });
+            // the type was that build's ("Build Broken" when it was removed first): the empty game row is a "Game" again
+            const tyC = col('type');
+            if (tyC !== -1 && !formulas[r][tyC] && /^build broken$/i.test(cellText_(values[r][tyC], tz).trim())) put(r, tyC, 'Game');
           }
           return;
         }
         if (r === undefined && b.old_build) r = rows.filter(function (x) { return k(x) === String(b.old_build); })[0];
-        if (r === undefined && b.fill_empty) r = rows.filter(function (x) { return blank_(k(x)) && (vC === -1 || blank_(cellText_(values[x][vC], tz))); })[0];
+        if (r === undefined) r = emptyRow(''); // a new build: the game's row without a version, if there is one
         if (r === undefined) {
           // a new row right below the game's last row (same name, so the same id; the ids below don't
           // move). Inserted at the end, from the bottom up, so the other row numbers stay right.
@@ -1249,6 +1298,10 @@ function applyChanges_(body) {
         put(r, kC, Number(b.build));
         put(r, vC, b.version);
         put(r, pC, b.platform);
+        // the row may be the game's last row, emptied when an earlier build was deleted for good: its type
+        // ("Build Broken") was that build's, not this one's
+        const tyC = col('type');
+        if (tyC !== -1 && !formulas[r][tyC] && /^build broken$/i.test(cellText_(values[r][tyC], tz).trim())) put(r, tyC, 'Game');
         if (b.telegram && tC !== -1 && blank_(cellText_(values[r][tC], tz))) put(r, tC, b.telegram);
         if (b.md5) put(r, col('md5'), b.md5); // "Build Hash" (MD5) of a build uploaded in the admin
         putMeta(r, b);
@@ -1323,8 +1376,16 @@ function applyChanges_(body) {
         results.push({ id: id, written: back, back: back > 0 });
         return;
       }
+      // the id is a plain number in the sheet (no formula): the site's id goes in, unless another game has it
+      if ((rowsOf[id] || []).length) {
+        results.push({ id: id, error: 'id ' + id + ' is used by "' + cellText_(values[rowsOf[id][0]][nameCol], tz) + '" in the sheet; not added (the next free id there is ' + nextId_() + ')' });
+        return;
+      }
       const row = ++lastNamed; // the first free row below the last game
       if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
+      const idCell = sheet.getRange(row, idCol + 1);
+      if (!idCell.getFormula()) idCell.setValue(Number(id));
+      (rowsOf[id] = rowsOf[id] || []).push(row - 1);
       Object.keys(add.values || {}).forEach(function (name) {
         const c = col(name);
         if (c === -1) return;
@@ -1350,7 +1411,7 @@ function applyChanges_(body) {
             SpreadsheetApp.flush();
             sheet.getRange(row, 1, 1, names.length).copyTo(sheet.getRange(at, 1, 1, names.length));
             sheet.getRange(at, 1, 1, names.length).clearNote();
-            ['archive build id', 'version', 'platform', 'telegram', 'md5'].forEach(function (name) {
+            ['archive build id', 'version', 'platform', 'telegram', 'md5', RECOMMENDED_COLUMN].forEach(function (name) {
               const c = col(name);
               if (c !== -1 && !sheet.getRange(at, c + 1).getFormula()) sheet.getRange(at, c + 1).setValue('');
             });
@@ -1361,7 +1422,7 @@ function applyChanges_(body) {
             const cell = sheet.getRange(at, c + 1);
             if (cell.getFormula()) return;
             const o = opts(c);
-            const val = name === 'creator(s) \\ publisher' ? listValue_(o, v) : dropdownValue_(o, v);
+            const val = LIST_COLUMNS.indexOf(name) !== -1 ? listValue_(o, v) : dropdownValue_(o, v);
             if (val !== null) cell.setValue(cellValue_(val, name));
           };
           if (b.build) set('archive build id', Number(b.build));
@@ -1370,6 +1431,7 @@ function applyChanges_(body) {
           if (b.link) set('source link', b.link);
           if (b.telegram) set('telegram', b.telegram);
           if (b.md5) set('md5', b.md5);
+          if (b.recommended) set(RECOMMENDED_COLUMN, b.recommended);
           versionMeta_(b).forEach(function (m) { set(m[0], m[1]); });
         } catch (err) {
           // one version that can't be written doesn't stop the rest
@@ -1413,7 +1475,7 @@ function applyChanges_(body) {
         const c = col(name);
         if (c === -1 || f[c] || v === undefined || v === null) return;
         const o = opts(c);
-        const val = v === '' ? '' : name === 'creator(s) \\ publisher' ? listValue_(o, v) : dropdownValue_(o, v);
+        const val = v === '' ? '' : LIST_COLUMNS.indexOf(name) !== -1 ? listValue_(o, v) : dropdownValue_(o, v);
         if (val !== null) sheet.getRange(row, c + 1).setValue(val === '' ? '' : cellValue_(val, name));
       };
       names.forEach(function (name, c) {
@@ -1429,6 +1491,7 @@ function applyChanges_(body) {
       set('platform', p.b.platform || '');
       if (p.b.telegram) set('telegram', p.b.telegram);
       if (p.b.md5) set('md5', p.b.md5);
+      if (p.b.recommended) set(RECOMMENDED_COLUMN, p.b.recommended);
       versionMeta_(p.b).forEach(function (m) { set(m[0], m[1]); }); // else the game row's values (copied)
       set('added to the sheet', Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
     }

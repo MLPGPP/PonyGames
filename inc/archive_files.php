@@ -83,6 +83,60 @@ function archive_hashes(): array
     return is_file($file) ? (array)json_decode((string)file_get_contents($file), true) : [];
 }
 
+/** Downloads without MD5 get the one of their build ([build id => MD5]); returns how many builds that changed */
+function md5_fill_site(array $known, bool $sendNow = false): int
+{
+    if (!$known) return 0;
+    $data = load_content('games');
+    $changed = [];
+    foreach ($data['games'] as &$g) {
+        foreach ((array)($g['downloads'] ?? []) as $k => $d) {
+            if (preg_match('#(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $m) && isset($known[$m[1]])
+                && strlen((string)$known[$m[1]]) === 32 && trim((string)($d['md5'] ?? '')) === '') {
+                $g['downloads'][$k]['md5'] = $known[$m[1]];
+                $changed[$m[1]] = true;
+            }
+        }
+    }
+    unset($g);
+    if ($changed) save_content('games', $data, 'Archive: MD5 of build' . (count($changed) === 1 ? ' ' : 's ') . implode(', ', array_slice(array_keys($changed), 0, 20)) . (count($changed) > 20 ? '…' : ''));
+    // in a job that runs after the page answered, the sheet sync of this page may have run already: send it now
+    if ($changed && $sendNow && function_exists('sheet_push_now') && sheet_sync_enabled()) {
+        try { sheet_push_now(); } catch (Throwable $e) { error_log('sheet push after MD5: ' . $e->getMessage()); }
+    }
+    return count($changed);
+}
+
+/**
+ * A build added to a game without a known MD5 (Archive → Not on the site): after the page has answered, the
+ * file server works out the MD5 of its main file, writes its hash file and fills it in on the site (and so,
+ * through the sheet sync, its Build Hash and the backend's "last uploaded id's").
+ */
+function archive_make_md5_later(array $builds): void
+{
+    if (!$builds || !fb_enabled()) return;
+    after_response(function () use ($builds) {
+        $known = [];
+        foreach ($builds as $id => $file) {
+            try {
+                $id = (string)$id;
+                if ($file === '') {
+                    $files = fb_files(fb_builds_path() . '/' . $id);
+                    sort($files);
+                    $file = in_array('game.exe', $files, true) ? 'game.exe' : (string)($files[0] ?? '');
+                }
+                if ($file === '') continue;
+                $md5 = fb_md5(fb_builds_path() . '/' . $id . '/' . $file);
+                fb_write_hash((int)$id, $md5);
+                $known[$id] = $md5;
+            } catch (Throwable $e) {
+                error_log('md5 of build ' . $id . ': ' . $e->getMessage());
+            }
+        }
+        if ($known) { archive_files_mark_hash($known); md5_fill_site($known, true); }
+    }, 1800);
+}
+
 /** Remembers hash files (build id => MD5, '' = none) and puts them in the kept list of builds */
 function archive_files_mark_hash(array $hashes): void
 {
@@ -187,6 +241,7 @@ function archive_purge_old(): int
             try {
                 fb_delete((string)$r['trash']);
                 if (!empty($r['flashTrash']) && fb_flash_enabled()) fb_delete((string)$r['flashTrash'], fb_flash_source());
+                else fb_flash_trash_delete((string)$r['trash']);
             } catch (Throwable $e) {
                 error_log('archive purge: ' . $e->getMessage());
                 continue;
@@ -270,15 +325,6 @@ function archive_forget_unused_now(): array
     $gone = archive_forget_unused($data);
     if ($gone) save_content('games', $data, 'Archive: forgot build' . (count($gone) === 1 ? ' ' : 's ') . implode(', ', $gone) . ' (deleted for good, never downloaded: the id can be used again)');
     return $gone;
-}
-
-/** File size for people */
-function archive_size(int $bytes): string
-{
-    if ($bytes >= 1 << 30) return round($bytes / (1 << 30), 1) . ' GB';
-    if ($bytes >= 1 << 20) return round($bytes / (1 << 20), 1) . ' MB';
-    if ($bytes >= 1 << 10) return round($bytes / (1 << 10)) . ' KB';
-    return $bytes . ' B';
 }
 
 /**

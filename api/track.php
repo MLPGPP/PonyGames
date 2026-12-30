@@ -2,7 +2,7 @@
 /**
  * Counts what the admin stats page shows (js/main.js sends these).
  *
- *   POST /api/track.php  { game, kind: "download" | "play" }   -> 204
+ *   POST /api/track.php  { game, kind: "download" | "play", build? }   -> 204
  *       a click on a game's download or "Play" link; one count per visitor,
  *       game, kind and day, so refreshing or clicking a few mirrors doesn't
  *       inflate the numbers. The visitor is the anonymous cookie used for likes.
@@ -89,6 +89,19 @@ try {
     $game = is_array($in) ? find_public_item((string)($in['game'] ?? '')) : null;
     if (!$game || !in_array($kind, ['download', 'play'], true)) {
         http_response_code(400);
+        exit;
+    }
+    // a download of one build (download_build_key()): counted per build, once per visitor, build and day;
+    // only builds the game really has. Without one (an old page in a browser's cache): not counted
+    if ($kind === 'download') {
+        $build = is_array($in) ? mb_substr(trim((string)($in['build'] ?? '')), 0, 310) : '';
+        $known = false;
+        if ($build !== '') foreach ((array)($game['downloads'] ?? []) as $d) if (is_array($d) && download_build_key($d) === $build) { $known = true; break; }
+        if ($known && rate_ok('track', 60, 600)) {
+            db()->prepare('INSERT OR IGNORE INTO build_clicks (game_id, build, visitor, day, created_at) VALUES (?, ?, ?, ?, ?)')
+                ->execute([(string)$game['id'], $build, visitor_id(), $day, time()]);
+        }
+        http_response_code(204);
         exit;
     }
     if (rate_ok('track', 60, 600)) {

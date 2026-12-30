@@ -143,3 +143,74 @@ function mod_archive_downloads(array $m): ?int
     foreach (array_keys($ids) as $id) $sum += (int)($counts[(string)$id] ?? 0);
     return $sum;
 }
+
+/** File size for people */
+function archive_size(int $bytes): string
+{
+    if ($bytes >= 1 << 30) return round($bytes / (1 << 30), 1) . ' GB';
+    if ($bytes >= 1 << 20) return round($bytes / (1 << 20), 1) . ' MB';
+    if ($bytes >= 1 << 10) return round($bytes / (1 << 10)) . ' KB';
+    return $bytes . ' B';
+}
+
+/**
+ * Build id (or mod build number) => size in bytes, from the archive's file lists (games.mare.by/files and
+ * /m/files) as inc/archive_files.php keeps them. Pages only read that copy; when it's over an hour old it is
+ * fetched again after the page has been sent (so no visitor waits for it).
+ */
+function archive_sizes(string $kind = 'games'): array
+{
+    static $all = [];
+    $kind = $kind === 'mods' ? 'mods' : 'games';
+    if (isset($all[$kind])) return $all[$kind];
+    $dir = dirname(community_db_path());
+    $file = $dir . ($kind === 'mods' ? '/archive-mod-files.json' : '/archive-files.json');
+    $data = is_file($file) ? json_decode((string)@file_get_contents($file), true) : null;
+    $all[$kind] = [];
+    foreach ((array)($data['builds'] ?? []) as $id => $b) if (!empty($b['size'])) $all[$kind][(string)$id] = (int)$b['size'];
+    $tried = $dir . '/archive-sizes-tried-' . $kind; // so not every visitor starts a fetch
+    $url = $kind === 'mods' ? env('ARCHIVE_MOD_FILES_URL', 'https://games.mare.by/m/files') : env('ARCHIVE_FILES_URL', 'https://games.mare.by/files');
+    if (strtolower($url) !== 'off' && time() - (int)($data['at'] ?? 0) > ARCHIVE_COUNTS_MAX_AGE && time() - (int)@filemtime($tried) > 300) {
+        @touch($tried);
+        after_response(function () use ($kind) {
+            require_once __DIR__ . '/archive_files.php';
+            $kind === 'mods' ? archive_mod_files(true) : archive_files(true);
+        }, 90);
+    }
+    return $all[$kind];
+}
+
+/** The size of a download's archive build ("120.5 MB"), or '' (not an archive build, or not known yet) */
+function archive_download_size(array $d, string $kind = 'games'): string
+{
+    $url = trim((string)($d['url'] ?? ''));
+    if ($kind === 'mods') {
+        $id = (string)($d['build'] ?? '');
+        if ($id === '' && preg_match('#^(?:https?://)?games\.mare\.by/m/(\d+)$#i', $url, $m)) $id = $m[1];
+    } else {
+        $id = preg_match('#^https?://games\.mare\.by/(\d+)$#i', $url, $m) ? $m[1] : ''; // not a Flash "Play"
+    }
+    $size = $id !== '' ? (archive_sizes($kind)[$id] ?? 0) : 0;
+    return $size > 0 ? archive_size($size) : '';
+}
+
+/**
+ * Which game or mod each archive build belongs to: "games:<build id>" / "mods:<number>" => item id
+ * (a game's id, or "m<id>" for a mod), from the downloads on the site now.
+ */
+function archive_build_owners(): array
+{
+    $out = [];
+    foreach (community_items() as $id => $it) {
+        if (preg_match('/^m\d+$/', (string)$id)) {
+            foreach ((array)($it['downloads'] ?? []) as $d) {
+                $b = (string)($d['build'] ?? '');
+                if ($b === '' && preg_match('#^(?:https?://)?games\.mare\.by/m/(\d+)$#i', (string)($d['url'] ?? ''), $x)) $b = $x[1];
+                if (preg_match('/^\d+$/', $b)) $out['mods:' . $b] ??= (string)$id;
+            }
+        } else {
+            foreach (archive_build_ids((array)($it['downloads'] ?? [])) as $b) $out['games:' . $b] ??= (string)$id;
+        }
+    }
+    return $out;
+}

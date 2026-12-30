@@ -16,7 +16,7 @@ require_once __DIR__ . '/../inc/archive_files.php';
 require_once __DIR__ . '/../inc/mods.php'; // mod builds (their own folder)
 
 $csrf = admin_require();
-$view = in_array($_GET['view'] ?? '', ['trash', 'check', 'mods'], true) ? $_GET['view'] : 'builds';
+$view = in_array($_GET['view'] ?? '', ['trash', 'check', 'mods', 'unused'], true) ? $_GET['view'] : 'builds';
 $canManage = admin_can_manage_accounts();
 $games = all_games();
 $site = archive_site_builds($games);
@@ -154,6 +154,99 @@ if ($view === 'builds') {
     $page = max(1, min($pages, (int)($_GET['page'] ?? 1)));
     $shownPage = array_slice($shown, ($page - 1) * $perPage, $perPage);
     $totalSize = array_sum(array_map(fn($s) => (int)$s['size'], $modServer));
+} elseif ($view === 'unused') {
+    // builds on the file server that no game on the site has: whose they are, duplicates, add or clear away (inc/archive_unused.php)
+    require_once __DIR__ . '/../inc/archive_unused.php';
+    require_once __DIR__ . '/../inc/sheet_compare.php';
+    $um = (string)($_POST['kind'] ?? $_GET['kind'] ?? '') === 'mods'; // the mod builds (their own folder)
+    $what = $um ? 'mod' : 'game';
+    if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+        $msg = $bad = [];
+        if (!admin_csrf_ok()) $bad[] = 'the form was too old, try again';
+        else try {
+            $serverNow = $um ? archive_mod_files() : archive_files();
+            $siteNow = $um ? archive_mod_site_builds() : archive_site_builds((array)(load_content('games')['games'] ?? []));
+            $hashesNow = $um ? unused_mod_hashes([], 0) : archive_hashes();
+            $flashNow = null;
+            if (!$um) try { $flashNow = archive_flash(); } catch (Throwable $e) { /* no Flash folder */ }
+            $free = fn(string $b) => (bool)preg_match('/^\d+$/', $b) && isset($serverNow[$b]) && !isset($siteNow[$b]);
+            $one = (string)($_POST['one'] ?? '');
+            $pick = $one !== '' ? [$one] : array_values(array_unique(array_map('strval', (array)($_POST['builds'] ?? []))));
+            $how = $one !== '' ? 'add' : (string)($_POST['how'] ?? '');
+            $skip = array_filter($pick, fn($b) => !$free($b));
+            foreach ($skip as $b) $bad[] = $b . ': not a build on the file server without a ' . $what . ' (any more)';
+            $pick = array_values(array_filter($pick, $free));
+            if (!$pick && !$skip) throw new RuntimeException('tick at least one build');
+            if ($how === 'trash') {
+                if (!$canManage) throw new RuntimeException('only the owner and admins may remove builds');
+                $done = [];
+                if ($um) fb_collection('mods');
+                try {
+                    foreach ($pick as $b) {
+                        try { fb_trash_build((int)$b); $done[] = $b; } catch (Throwable $e) { $bad[] = $b . ': ' . $e->getMessage(); }
+                    }
+                } finally {
+                    fb_collection('games');
+                }
+                if ($done) {
+                    $msg[] = 'Moved ' . count($done) . ($um ? ' mod' : '') . ' build' . (count($done) === 1 ? '' : 's') . ' to the trash on the file server (' . implode(', ', $done) . '). Restore them, or delete them for good, under Trash.';
+                    discord_send('submissions', ['title' => count($done) . ' unused' . ($um ? ' mod' : '') . ' build' . (count($done) === 1 ? '' : 's') . ' moved to the trash', 'description' => ($um ? 'Mod builds ' : 'Builds ') . implode(', ', $done) . ' (no ' . $what . ' on the site had them)',
+                        'color' => DISCORD_COLORS['report'], 'fields' => [['By', admin_who(), true]]]);
+                }
+            } elseif ($how === 'add') {
+                $data = load_content($um ? 'mods' : 'games');
+                $done = [];
+                $noMd5 = [];
+                foreach ($pick as $b) {
+                    $gid = trim((string)($_POST['game'][$b] ?? ''));
+                    if ($gid === '') { $bad[] = $b . ': no ' . $what . ' given'; continue; }
+                    try {
+                        $md5 = strtoupper((string)($hashesNow[$b] ?? ''));
+                        $t = $um ? unused_mod_add($data, $b, $gid, (string)($_POST['label'][$b] ?? ''), (string)($_POST['version'][$b] ?? ''), $md5)
+                            : unused_add($data, $b, $gid, (string)($_POST['label'][$b] ?? ''), (string)($_POST['version'][$b] ?? ''), $md5, isset($flashNow[$b]));
+                        $done[] = $b . ' → #' . $gid . ' ' . $t;
+                        if (!$um && strlen($md5) !== 32) $noMd5[$b] = (string)($serverNow[$b]['primary'] ?? ''); // worked out after the page answered
+                    } catch (Throwable $e) { $bad[] = $b . ': ' . $e->getMessage(); }
+                }
+                if ($done) {
+                    save_content($um ? 'mods' : 'games', $data, 'Archive → Not on the site: added ' . count($done) . ($um ? ' mod' : '') . ' build' . (count($done) === 1 ? '' : 's') . ' to ' . $what . 's: ' . implode('; ', array_slice($done, 0, 20)) . (count($done) > 20 ? '…' : ''));
+                    $msg[] = 'Added ' . implode('; ', $done) . '.';
+                    if ($noMd5) { archive_make_md5_later($noMd5); $msg[] = 'The MD5 of ' . implode(', ', array_keys($noMd5)) . ' is being worked out on the file server; it is filled in by itself.'; }
+                }
+            } else throw new RuntimeException('pick what to do with the ticked builds');
+        } catch (Throwable $e) { $bad[] = $e->getMessage(); }
+        $_SESSION['admin_flash'] = trim(implode(' ', $msg) . ($bad ? ' Not done: ' . implode('; ', array_slice($bad, 0, 10)) . (count($bad) > 10 ? '…' : '') : '')) ?: 'Nothing was done.';
+        header('Location: archive.php?' . http_build_query(array_filter(['view' => 'unused', 'kind' => $um ? 'mods' : '', 'fresh' => 1, 'show' => (string)($_POST['show'] ?? '')])));
+        exit;
+    }
+    $server = [];
+    try { $server = $um ? archive_mod_files(!empty($_GET['fresh'])) : archive_files(!empty($_GET['fresh'])); } catch (Throwable $e) { $error = $e->getMessage(); }
+    // which game the sheet says each build is of (its "archive build id"); the mods tab only has what the site wrote
+    $sheetRows = [];
+    $sheetNote = '';
+    if (!$um) try {
+        $export = sheet_export_cached(!empty($_GET['fresh']));
+        foreach ((array)($export['games'] ?? []) as $gid => $rowsOf) foreach ((array)$rowsOf as $r) {
+            $b = src_val($r, 'build');
+            if (preg_match('/^\d+$/', $b)) $sheetRows[$b][] = ['game' => (string)$gid, 'title' => src_val($r, 'title'), 'version' => src_val($r, 'version'), 'platform' => src_val($r, 'platform'), 'type' => src_val($r, 'type')];
+        }
+    } catch (Throwable $e) { $sheetNote = 'The sheet could not be read, so only guesses from the file names: ' . $e->getMessage(); }
+    $owners = $um ? all_mods() : $games; // id => game / mod
+    $unused = $um ? unused_mod_builds($server, archive_mod_site_builds(), $owners, archive_counts('mods'))
+        : unused_builds($server, $site, array_values($games), archive_hashes(), archive_counts(), $sheetRows);
+    $flash = null;
+    if (!$um) try { $flash = archive_flash(); } catch (Throwable $e) { /* no Flash folder */ }
+    $show = in_array($_GET['show'] ?? '', ['dup', 'sheet', 'guess', 'none'], true) ? $_GET['show'] : 'all';
+    $tallyU = ['all' => count($unused), 'dup' => 0, 'sheet' => 0, 'guess' => 0, 'none' => 0];
+    foreach ($unused as $u) {
+        if ($u['dup']) $tallyU['dup']++;
+        if ($u['why'] === 'sheet') $tallyU['sheet']++;
+        elseif ($u['game']) $tallyU['guess']++;
+        else $tallyU['none']++;
+    }
+    $shownU = array_filter($unused, fn($u) => match ($show) {
+        'dup' => (bool)$u['dup'], 'sheet' => $u['why'] === 'sheet', 'guess' => $u['game'] && $u['why'] !== 'sheet', 'none' => !$u['game'], default => true });
+    $noMd5 = count(array_filter($unused, fn($u) => $u['md5'] === ''));
 } elseif ($view === 'check') {
     // live checks: can this web server reach everything, and are its limits right for uploads?
     $checks = [];
@@ -335,7 +428,7 @@ if ($view === 'builds') {
     usort($kept, fn($a, $b) => (int)$b['build'] <=> (int)$a['build']);
 }
 
-$link = fn(array $set) => 'archive.php?' . http_build_query(array_filter(array_merge(['view' => in_array($view, ['trash', 'mods'], true) ? $view : null, 'show' => $show ?? null, 'q' => $q ?? null], $set), fn($v) => $v !== null && $v !== ''));
+$link = fn(array $set) => 'archive.php?' . http_build_query(array_filter(array_merge(['view' => in_array($view, ['trash', 'mods', 'unused'], true) ? $view : null, 'show' => $show ?? null, 'q' => $q ?? null], $set), fn($v) => $v !== null && $v !== ''));
 
 admin_head('Archive');
 admin_nav('archive');
@@ -344,6 +437,7 @@ admin_nav('archive');
   <h2>Archive</h2>
   <p class="tabs">
     <a href="archive.php" class="<?= $view === 'builds' ? 'on' : '' ?>">Builds</a>
+    <a href="archive.php?view=unused" class="<?= $view === 'unused' ? 'on' : '' ?>" title="Builds on the file server that no game on the site has: whose they are, duplicates, add or clear away">Not on the site</a>
     <a href="archive.php?view=mods" class="<?= $view === 'mods' ? 'on' : '' ?>">Mod builds</a>
     <a href="archive.php?view=trash" class="<?= $view === 'trash' ? 'on' : '' ?>">Trash</a>
     <a href="archive.php?view=check" class="<?= $view === 'check' ? 'on' : '' ?>">Check</a>
@@ -360,6 +454,7 @@ admin_nav('archive');
 <?php foreach (ARCHIVE_PROBLEMS as $k => [$label, $hint]): ?>
     <a href="<?= h($link(['show' => $k, 'page' => null])) ?>" class="archive-problem<?= $show === $k ? ' on' : '' ?><?= $tally[$k] ? ' has' : '' ?>" title="<?= h($hint) ?>"><strong><?= $tally[$k] ?></strong> <?= h($label) ?></a>
 <?php endforeach ?>
+    <a href="archive.php?view=unused" class="archive-problem" title="Whose they are, duplicates, add them to a game or clear them away">Sort out the ones not on the site →</a>
     <a href="<?= h($link(['show' => 'flash', 'page' => null])) ?>" class="archive-problem<?= $show === 'flash' ? ' on' : '' ?>" title="Builds with a .swf, and what's in the Flash folder (flash.mare.by)"><strong><?= $flashCount ?></strong> Flash builds<?= $flash === null ? ' (no Flash folder)' : '' ?></a>
   </div>
 
@@ -416,6 +511,72 @@ admin_nav('archive');
   <p class="pager"><?php for ($i = 1; $i <= $pages; $i++): ?><a href="<?= h($link(['page' => $i])) ?>" class="<?= $i === $page ? 'on' : '' ?>"><?= $i ?></a> <?php endfor ?></p>
 <?php endif ?>
 
+<?php elseif ($view === 'unused'):
+    $kindQ = $um ? '&amp;kind=mods' : '';
+    $buildUrl = fn(string $b) => $um ? mod_build_url($b) : 'https://games.mare.by/' . $b;
+    $ownerUrl = fn(array $o) => $um ? 'mods.php?id=' . urlencode((string)$o['id']) : 'games.php?id=' . urlencode((string)$o['id']); ?>
+  <p class="tabs archive-unused__kind">
+    <a href="archive.php?view=unused" class="<?= $um ? '' : 'on' ?>">Game builds</a>
+    <a href="archive.php?view=unused&amp;kind=mods" class="<?= $um ? 'on' : '' ?>">Mod builds</a>
+  </p>
+<?php if ($um): ?>
+  <p class="muted"><?= $tallyU['all'] ?> mod builds are in the mods folder without any mod on the site having them. For each: a guess of its mod from the file name,
+    and whether it is a <strong>duplicate</strong> of another mod build (the same MD5 from the hash files, else the same file name and size). Add one to a mod (it becomes a download, and goes in the sheet's mods tab), or move it to the trash of the mods folder (put it back there, or delete it for good, under Trash).
+    · <a href="archive.php?view=unused&amp;kind=mods&amp;fresh=1">get the list again</a></p>
+<?php else: ?>
+  <p class="muted"><?= $tallyU['all'] ?> builds are on the file server without any game on the site having them. For each: the game the Google Sheet gives it (its “archive build id”), else a guess from the file name;
+    and whether it is a <strong>duplicate</strong> of another build (the same MD5 from the hash files, else the same file name and size). Add one to a game (it becomes a download with its mirrors, and goes in the sheet), or move it to the trash on the file server (restore it there, or delete it for good, under Trash).
+    · <a href="archive.php?view=unused&amp;fresh=1">get the lists again</a></p>
+<?php endif ?>
+<?php if ($sheetNote !== ''): ?><p class="flash flash--error"><?= h($sheetNote) ?></p><?php endif ?>
+<?php if ($noMd5): ?><p class="muted"><?= $noMd5 ?> of them have no MD5 known yet, so duplicates are found by file name and size only<?= $um ? ' (the hash files are read a bit more each time this page loads)' : ': “Check the hash files” under <a href="archive.php">Builds</a> reads them' ?>.</p><?php endif ?>
+  <div class="archive-problems">
+<?php foreach ($um ? ['all' => 'All', 'dup' => 'Duplicates', 'guess' => 'Mod guessed', 'none' => 'No mod found'] : ['all' => 'All', 'dup' => 'Duplicates', 'sheet' => 'Game known from the sheet', 'guess' => 'Game guessed', 'none' => 'No game found'] as $k => $label): ?>
+    <a href="archive.php?view=unused<?= $kindQ ?>&amp;show=<?= $k ?>" class="archive-problem<?= $show === $k ? ' on' : '' ?><?= $tallyU[$k] ? ' has' : '' ?>"><strong><?= $tallyU[$k] ?></strong> <?= h($label) ?></a>
+<?php endforeach ?>
+  </div>
+  <form method="post" class="archive-unused">
+    <input type="hidden" name="csrf" value="<?= h($csrf) ?>"><input type="hidden" name="show" value="<?= h($show) ?>"><input type="hidden" name="kind" value="<?= $um ? 'mods' : '' ?>">
+    <p class="archive-unused__bar">
+      <label><input type="checkbox" data-check-all="builds[]"> all shown</label>
+      <button name="how" value="add" data-confirm="Add every ticked build to the <?= $what ?> in its row?">Add the ticked builds to their <?= $what ?></button>
+<?php if ($canManage): ?>
+      <button name="how" value="trash" class="danger" data-confirm="Move every ticked build to the trash on the file server? You can restore them under Trash, or delete them for good there.">Move the ticked builds to the trash</button>
+<?php endif ?>
+    </p>
+    <table class="list archive-list">
+      <tr><th></th><th>Build</th><th>File</th><th>Belongs to</th><th>Duplicate?</th><th>Add to <?= $what ?></th></tr>
+<?php foreach ($shownU as $u): $s = $u['server']; $b = (string)$u['id']; $g = $u['game']; ?>
+      <tr>
+        <td><input type="checkbox" name="builds[]" value="<?= h($b) ?>"<?= $u['dup'] && $u['dup'][1] === 'same MD5' ? ' data-dup' : '' ?>></td>
+        <td><a href="<?= h($buildUrl($b)) ?>" target="_blank" rel="noopener"><strong><?= h($b) ?></strong></a><?php if (isset($flash[$b])): ?><br><span class="tag">▶ Flash</span><?php endif ?></td>
+        <td><?= h((string)$s['primary']) ?><br><span class="muted"><?= h(archive_size((int)$s['size'])) ?><?= count($s['files']) > 1 ? ' · ' . count($s['files']) . ' files' : '' ?><?= $u['count'] !== null ? ' · ⤓ ' . number_format((int)$u['count']) : '' ?><?= $u['md5'] !== '' ? ' · MD5 ' . h(substr($u['md5'], 0, 8)) . '…' : '' ?></span></td>
+        <td>
+<?php foreach ($u['sheet'] as $r): ?>
+          <span title="This build's row in the sheet">Sheet: #<?= h($r['game']) ?> <?= h($r['title']) ?></span> <span class="muted"><?= h(trim($r['version'] . ' · ' . $r['platform'] . ($r['type'] !== '' ? ' · ' . $r['type'] : ''), ' ·')) ?><?= isset($games[$r['game']]) ? '' : ' · not on the site' ?></span><br>
+<?php endforeach ?>
+<?php if ($g && $u['why'] === 'duplicate'): ?>
+          <span class="muted">the <?= $what ?> of build <?= h($u['dup'][0]) ?>:</span> <a href="<?= h($ownerUrl($g)) ?>">#<?= h((string)$g['id']) ?> <?= h($g['title']) ?></a>
+<?php elseif ($g && $u['why'] === 'name'): ?>
+          <span class="muted">guess from the file name (<?= (int)$u['pct'] ?>% alike):</span> <a href="<?= h($ownerUrl($g)) ?>">#<?= h((string)$g['id']) ?> <?= h($g['title']) ?></a>
+<?php elseif (!$u['sheet']): ?>
+          <span class="muted">no <?= $what ?> found</span>
+<?php endif ?>
+        </td>
+        <td><?php if ($u['dup']): ?><span class="tag tag--open">duplicate</span> of <a href="<?= h($buildUrl($u['dup'][0])) ?>" target="_blank" rel="noopener"><?= h($u['dup'][0]) ?></a><?= $u['dup'][2] !== '' ? ' (' . h($u['dup'][2]) . ')' : '' ?><br><span class="muted"><?= h($u['dup'][1]) ?></span><?php else: ?><span class="muted">no</span><?php endif ?></td>
+        <td class="nowrap">
+          <input name="game[<?= h($b) ?>]" value="<?= $g ? h((string)$g['id']) : '' ?>" placeholder="<?= $um ? 'Mod id' : 'Game id' ?>" size="5" inputmode="numeric" title="The id of the <?= $what ?> this build belongs to">
+          <input name="label[<?= h($b) ?>]" value="<?= h($u['label']) ?>" list="dl-platforms" placeholder="Platform" size="9">
+          <input name="version[<?= h($b) ?>]" value="<?= h($u['version']) ?>" placeholder="Version" size="9">
+          <button name="one" value="<?= h($b) ?>" class="small">Add</button>
+        </td>
+      </tr>
+<?php endforeach ?>
+<?php if (!$shownU): ?><tr><td colspan="6" class="muted">Nothing here.</td></tr><?php endif ?>
+    </table>
+    <datalist id="dl-platforms"><?php foreach (GAME_DOWNLOAD_LABELS as $pl): ?><option value="<?= h($pl) ?>"><?php endforeach ?></datalist>
+  </form>
+
 <?php elseif ($view === 'mods'): ?>
   <p class="muted"><?= count($modServer) ?> mod builds on the file server (<?= h(archive_size($totalSize)) ?>), <?= count(array_filter($rows, fn($r) => (bool)$r['uses'])) ?> used on the site.
     List from <?= h(archive_mod_files_url()) ?>, at most 10 minutes old · <a href="<?= h($link(['fresh' => 1])) ?>">get it again</a></p>
@@ -424,6 +585,7 @@ admin_nav('archive');
 <?php foreach (MOD_ARCHIVE_PROBLEMS as $k => [$label, $hint]): ?>
     <a href="<?= h($link(['show' => $k, 'page' => null])) ?>" class="archive-problem<?= $show === $k ? ' on' : '' ?><?= $tally[$k] ? ' has' : '' ?>" title="<?= h($hint) ?>"><strong><?= $tally[$k] ?></strong> <?= h($label) ?></a>
 <?php endforeach ?>
+    <a href="archive.php?view=unused&amp;kind=mods" class="archive-problem" title="Whose they are, duplicates, add them to a mod or clear them away">Sort out the ones not on the site →</a>
   </div>
 
   <form method="get" class="search">
@@ -526,6 +688,8 @@ admin_nav('archive');
 <?php if ($canManage): ?>
 <?php if ($u): ?>
         <button type="button" class="small" data-archive-do="restore" data-collection="mods" data-game="<?= (int)$u['mod'] ?>" data-build="<?= h((string)$u['build']) ?>">Restore</button>
+<?php elseif (preg_match('/^\d+/', $folder)): ?>
+        <button type="button" class="small" data-archive-do="restore-folder" data-collection="mods" data-trash="<?= h($folder) ?>">Put back</button>
 <?php endif ?>
         <button type="button" class="small danger" data-archive-do="purge" data-collection="mods" data-trash="<?= h($folder) ?>" data-game="<?= $u ? (int)$u['mod'] : '' ?>" data-build="<?= h((string)($u['build'] ?? '')) ?>">Delete for good</button>
 <?php endif ?>
@@ -567,5 +731,5 @@ admin_nav('archive');
 <?php endif ?>
 <?php endif ?>
 </main>
-<script src="admin.js?v=31"></script>
+<script src="admin.js?v=40"></script>
 </body></html>

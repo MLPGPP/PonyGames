@@ -286,6 +286,6 @@ admin_nav('notify');
 </main>
 <link rel="stylesheet" href="/css/popup.css?v=3">
 <script src="/js/popup.js?v=3" data-preview-only></script>
-<script src="popups-admin.js?v=2"></script>
-<script src="admin.js?v=31"></script>
+<script src="popups-admin.js?v=40"></script>
+<script src="admin.js?v=40"></script>
 </body></html>

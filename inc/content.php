@@ -351,7 +351,7 @@ function game_from_post(array $p, array $old): array
             if (preg_match('#^https?://flash\.mare\.by/g\?id=\d*$#', $url)) $url = 'https://flash.mare.by/g?id=' . $build;
             else {
                 $url = 'https://games.mare.by/' . $build;
-                $keep = array_values(array_filter($oldMirrors, fn($l) => !preg_match('#mlpgames\.mariusdavid\.fr|mlpgames\.cloppad\.com#', $l)));
+                $keep = array_values(array_filter($oldMirrors, fn($l) => !preg_match('#mlpgames[a-z-]*\.mariusdavid\.fr|mlpgames\.cloppad\.com#', $l)));
                 $p['dl_mirrors'][$i] = implode("\n", array_merge(['Scrogne | https://mlpgames.mariusdavid.fr/' . $build], $keep,
                     ['Autumn | https://mlpgames.cloppad.com/' . $build]));
             }
@@ -372,17 +372,26 @@ function game_from_post(array $p, array $old): array
         // the MD5 of an uploaded build (the sheet's "Build Hash"), and "hidden": kept, but not on the site
         if (preg_match('/^[0-9a-f]{32}$/i', $md5 = trim((string)($p['dl_md5'][$i] ?? '')))) $d['md5'] = strtoupper($md5);
         if (($p['dl_show'][$i] ?? '') === 'hidden') $d['hidden'] = true;
+        if (($p['dl_rec'][$i] ?? '') === '1') $d['recommended'] = true; // listed first, "(recommended)"
         // the version's own details (the sheet's status, release date, age restriction, creator(s) \ publisher)
         $st = trim((string)($p['dl_status'][$i] ?? ''));
         if ($st !== '' && isset(VERSION_STATUSES[$st])) $d['status'] = $st;
         $rel = trim((string)($p['dl_released'][$i] ?? ''));
         if (preg_match('/^\d{4}(-\d{2}(-\d{2})?)?$/', $rel)) $d['released'] = $rel;
         if (($age = mb_substr(trim((string)($p['dl_age'][$i] ?? '')), 0, 20)) !== '') $d['age'] = $age;
+        if (isset(DOWNLOAD_ARCHES[$arch = (string)($p['dl_arch'][$i] ?? '')])) $d['arch'] = $arch; // 32-bit / 64-bit
         $au = array_values(array_unique(array_filter(array_map(fn($x) => mb_substr(trim($x), 0, 80), explode(',', (string)($p['dl_author'][$i] ?? ''))))));
         if ($au) $d['author'] = $au;
+        // everything else the sheet has about this version (inc/version_fields.php)
+        $sx = version_sheet_from_post($p, 'dl_sx', $i);
+        if ($sx) $d['sheet'] = $sx;
         $downloads[] = $d;
     }
     $g['downloads'] = $downloads ?: null;
+    if (array_key_exists('versionOrder', $p)) {
+        $vo = (string)$p['versionOrder'];
+        if ($vo !== '' && isset(VERSION_ORDERS[$vo])) $g['versionOrder'] = $vo; else unset($g['versionOrder']);
+    }
 
     $socials = [];
     foreach (lines($t('socials')) as $line) {
@@ -399,7 +408,7 @@ function game_from_post(array $p, array $old): array
         $videos = array_merge($videos, $badVideos);
         if ($videos) $g['videos'] = $videos; else unset($g['videos']);
     }
-    return $g;
+    return game_sync_versions(downloads_one_recommended(version_shots_ids($g))); // each version's "screenshots id": the game's picture folder; one ★ per platform
 }
 
 /** Checks a game entry; returns a list of problems (empty = fine). */

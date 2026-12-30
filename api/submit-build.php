@@ -54,7 +54,7 @@ try {
             if ($size <= 0) out(['error' => 'That file is empty.'], 400);
             if ($size > submit_build_max_bytes()) out(['error' => 'That file is too big (at most ' . round(submit_build_max_bytes() / 1073741824, 1) . ' GB). Share a download link instead.'], 400);
             if (count(array_filter($uploads, fn($u) => empty($u['sent']))) >= SUBMIT_BUILD_MAX_FILES) out(['error' => 'At most ' . SUBMIT_BUILD_MAX_FILES . ' files per submission.'], 400);
-            if (!rate_ok('submit-build', 20, 86400)) out(['error' => 'That are a lot of files today. Please try again tomorrow, or share a download link.'], 429);
+            if (!rate_ok('submit-build', 20, 86400)) out(['error' => 'That is a lot of files for one day. Please try again tomorrow, or share a download link.'], 429);
             $token = bin2hex(random_bytes(16));
             try { fb_make_folder(submit_pending_path()); } catch (Throwable $e) { /* there already */ }
             fb_make_folder(submit_pending_path() . '/' . $token);
@@ -83,24 +83,41 @@ try {
             if (!isset($uploads[$token])) out(['error' => 'This upload is unknown or too old.'], 400);
             session_write_close();
             $p = json_decode((string)@file_get_contents(sys_get_temp_dir() . '/pg-sub-' . hash('sha256', $token) . '.json'), true) ?: [];
-            out(['done' => (int)($p['done'] ?? 0)]);
+            out(['done' => (int)($p['done'] ?? 0)] + (isset($p['finished']) ? ['finished' => $p['finished']] : [])); // 'finish' is done: its answer
 
         case 'finish':
+            // The MD5 of a big file can take longer than nginx and Cloudflare wait (504): the work goes on here
+            // and its answer is kept in the progress file, where the page asks for it ('status').
             $token = (string)($in['token'] ?? '');
             $up = $uploads[$token] ?? null;
             if (!$up) out(['error' => 'This upload is unknown or too old.'], 400);
+            $progress = sys_get_temp_dir() . '/pg-sub-' . hash('sha256', $token) . '.json';
+            $p = json_decode((string)@file_get_contents($progress), true) ?: [];
+            if (isset($p['finished'])) out((array)$p['finished']['data'], (int)$p['finished']['code']); // asked again: the answer
+            session_write_close(); // the member's other pages don't wait for this
+            ignore_user_abort(true);
             @set_time_limit(900);
-            $md5 = fb_md5(submit_pending_file($up));
+            $finish = function (array $data, int $code, ?callable $change) use ($progress, $token): never {
+                @session_start();
+                if ($change && isset($_SESSION['sub_build_uploads'][$token])) $change($_SESSION['sub_build_uploads']);
+                session_write_close();
+                @file_put_contents($progress, json_encode(['finished' => ['data' => $data, 'code' => $code], 'at' => time()]), LOCK_EX);
+                out($data, $code);
+            };
+            try {
+                $md5 = fb_md5(submit_pending_file($up));
+            } catch (Throwable $e) {
+                error_log('submit-build finish: ' . $e->getMessage());
+                $finish(['error' => 'The file server had a problem: ' . $e->getMessage()], 502, null);
+            }
             $theirs = strtoupper(trim((string)($in['md5'] ?? '')));
             if ($theirs !== '' && $theirs !== $md5) {
                 try { fb_delete(dirname(submit_pending_file($up))); } catch (Throwable $e) { /* gone */ }
-                unset($uploads[$token]);
-                out(['error' => 'The file arrived broken (it isn\'t the same as on your computer), so it was thrown away. Please send it again.'], 422);
+                $finish(['error' => 'The file arrived broken (it isn\'t the same as on your computer), so it was thrown away. Please send it again.'], 422,
+                    function (array &$all) use ($token) { unset($all[$token]); });
             }
-            $uploads[$token]['md5'] = $md5;
-            $uploads[$token]['done'] = (int)$up['size'];
-            @unlink(sys_get_temp_dir() . '/pg-sub-' . hash('sha256', $token) . '.json');
-            out(['token' => $token, 'md5' => $md5, 'name' => $up['name'], 'size' => (int)$up['size']]);
+            $finish(['token' => $token, 'md5' => $md5, 'name' => $up['name'], 'size' => (int)$up['size']], 200,
+                function (array &$all) use ($token, $md5, $up) { $all[$token]['md5'] = $md5; $all[$token]['done'] = (int)$up['size']; });
 
         case 'abort':
             $token = (string)($in['token'] ?? '');

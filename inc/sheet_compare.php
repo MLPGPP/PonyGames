@@ -527,7 +527,7 @@ function sheet_compare_missing_versions(array $games, array $export): array
         foreach ($new as $d) $lines[] = [trim($d['label'] . ' ' . $d['version']) ?: 'Download', '', ($d['buttonText'] === 'Play' ? 'Play: ' : '') . $d['url'], '', ''];
         $n = count(array_filter($new, fn($d) => $d['buttonText'] !== 'Play'));
         $out[] = ['id' => (string)$site['id'], 'title' => (string)$site['title'], 'kind' => 'versions', 'lines' => $lines, 'game' => $g,
-            'note' => max(1, $n) . ' version' . ($n === 1 ? '' : 's') . ' missing on the site', 'rows' => sheet_row_list($rows), 'last' => sheet_last_row($rows), 'new' => $new];
+            'note' => $n ? $n . ' version' . ($n === 1 ? '' : 's') . ' missing on the site' : 'Play link missing on the site', 'rows' => sheet_row_list($rows), 'last' => sheet_last_row($rows), 'new' => $new];
     }
     usort($out, fn($a, $b) => ($b['last'] ?? 0) <=> ($a['last'] ?? 0)); // the game with the version added last first
     return $out;
@@ -679,6 +679,8 @@ function sheet_compare_rows(array $games, array $export, array $keys, bool $empt
                 if (!$empty && src_blank($cell)) continue;
                 $site = sheet_site_cell($g, $k, $d);
                 if (sheet_cell_same($k, $cell, $site)) continue;
+                // "source link" of a row with a download elsewhere is that download's link, not the game's website
+                if ($k === 'url' && in_array(trim($cell), array_map(fn($x) => (string)($x['url'] ?? ''), (array)($g['downloads'] ?? [])), true)) continue;
                 $diffs[] = [(int)($r['_row'] ?? 0), $k, $cell, $site, $what];
             }
         }
@@ -1078,3 +1080,122 @@ function sheet_compare_sheet_versions(array $games, array $export): array
     return $out;
 }
 
+
+/* ---------- sheet -> site: everything the sheet knows about each version ---------- */
+
+/** The key of a download for matching its row: the archive build id, else its link */
+function sheet_download_key(array $d): string
+{
+    return preg_match('#^https?://(?:games\.mare\.by/|flash\.mare\.by/g\?id=)(\d+)$#', (string)($d['url'] ?? ''), $m) ? 'b' . $m[1] : 'u' . (string)($d['url'] ?? '');
+}
+
+/** A version's fields as text, to compare and to show: field => value ('author' and lists joined with ", ") */
+function sheet_version_fields(array $d): array
+{
+    $out = [
+        'status' => (string)($d['status'] ?? ''),
+        'released' => (string)($d['released'] ?? ''),
+        'age' => (string)($d['age'] ?? ''),
+        'author' => implode(', ', array_map('strval', (array)($d['author'] ?? []))),
+    ];
+    foreach (array_keys(VERSION_SHEET_FIELDS) as $k) if (!in_array($k, VERSION_SHEET_AUTO, true)) $out['sheet.' . $k] = (string)($d['sheet'][$k] ?? '');
+    return $out;
+}
+
+/** The name of a field of a version */
+function sheet_version_field_name(string $f): string
+{
+    return ['status' => 'Status', 'released' => 'Release date', 'age' => 'Age restriction', 'author' => 'Creator(s) / publisher'][$f]
+        ?? (VERSION_SHEET_FIELDS[substr($f, 6)][1] ?? $f);
+}
+
+/**
+ * Per game: what the sheet's row of each version (by archive build id, or by "source link" for a link
+ * elsewhere) has that the site's download doesn't (an empty cell in the sheet changes nothing).
+ * [{id, title, kind: versioninfo, lines: [[version, field name, on the site, in the sheet, field, key]], note, rows}]
+ */
+function sheet_compare_version_info(array $games, array $export): array
+{
+    $out = [];
+    foreach ($games as $g) {
+        $rows = $export['games'][(string)$g['id']] ?? null;
+        if ($rows === null || !sheet_same_game($g, $rows) || src_deleted_game($rows)) continue;
+        $byBuild = $byLink = [];
+        foreach ($rows as $r) {
+            $b = src_val($r, 'build');
+            if (preg_match('/^\d+$/', $b)) $byBuild['b' . $b] ??= $r;
+            elseif (preg_match('#^https?://#', $u = src_val($r, 'url'))) $byLink['u' . $u] ??= $r;
+        }
+        $lines = [];
+        $seen = [];
+        foreach ((array)($g['downloads'] ?? []) as $d) {
+            $key = sheet_download_key($d);
+            if (isset($seen[$key])) continue; // a Play and a Download of one build: once
+            $seen[$key] = true;
+            $r = $byBuild[$key] ?? $byLink[$key] ?? null;
+            if ($r === null) continue;
+            $sheet = $r;
+            $from = sheet_version_fields(src_row_meta($sheet));
+            if ($key[0] === 'u') $from['sheet.sourceLink'] = ''; // a link elsewhere: the link itself is the "source link"
+            $now = sheet_version_fields($d);
+            $name = trim(($d['label'] ?? '') . ' ' . ($d['version'] ?? '')) ?: ($key[0] === 'b' ? 'Build ' . substr($key, 1) : 'Download');
+            foreach ($from as $f => $v) {
+                if ($v === '' || $v === $now[$f]) continue;
+                $lines[] = [$name, sheet_version_field_name($f), $now[$f], $v, $f, $key];
+            }
+        }
+        if (!$lines) continue;
+        $out[] = ['id' => (string)$g['id'], 'title' => (string)$g['title'], 'kind' => 'versioninfo', 'lines' => $lines,
+            'note' => count($lines) . ' value' . (count($lines) === 1 ? '' : 's') . ' from the sheet', 'rows' => sheet_row_list($rows)];
+    }
+    return $out;
+}
+
+/** Puts chosen values of the sheet into a game's downloads: $pick = ["<key>|<field>"] (from sheet_compare_version_info()) */
+function sheet_apply_version_info(array $g, array $item, array $pick): array
+{
+    $want = [];
+    foreach ($item['lines'] as $l) if (in_array($l[5] . '|' . $l[4], $pick, true)) $want[$l[5]][$l[4]] = $l[3];
+    if (!$want) return $g;
+    foreach ($g['downloads'] as &$d) {
+        $key = sheet_download_key($d);
+        foreach ($want[$key] ?? [] as $f => $v) {
+            if ($f === 'author') $d['author'] = src_list($v);
+            elseif (str_starts_with($f, 'sheet.')) { $d['sheet'] = (array)($d['sheet'] ?? []); $d['sheet'][substr($f, 6)] = $v; $d['sheet'] = version_sheet_clean($d['sheet']); }
+            else $d[$f] = $v;
+        }
+    }
+    unset($d);
+    return $g;
+}
+
+/**
+ * The column "recommended" of every game where it differs from the site's ★: changes for the script
+ * (only the build id or link and the ★: the script finds the row and changes nothing else in it).
+ */
+function sheet_recommended_changes(array $games, array $export): array
+{
+    $out = [];
+    foreach ($games as $g) {
+        $rows = $export['games'][(string)($g['id'] ?? '')] ?? null;
+        if ($rows === null || !sheet_same_game($g, $rows)) continue;
+        $cell = fn(array $r) => mb_strtolower(trim((string)($r[SRC_RECOMMENDED] ?? ''))) === 'yes' ? 'yes' : '';
+        $byBuild = $byLink = [];
+        foreach ($rows as $r) {
+            $b = src_val($r, 'build');
+            if (preg_match('/^\d+$/', $b)) $byBuild[$b] ??= $r;
+            elseif (preg_match('#^https?://#', $u = src_val($r, 'url'))) $byLink[$u] ??= $r;
+        }
+        $entries = [];
+        foreach (src_builds($g) as $bid => $b) {
+            $r = $byBuild[(string)$bid] ?? null;
+            if ($r !== null && $cell($r) !== ($b['recommended'] ?? '')) $entries[] = ['build' => (string)$bid, 'old_build' => null, 'recommended' => $b['recommended'] ?? ''];
+        }
+        foreach (src_links($g) as $l) {
+            $r = $byLink[$l['link']] ?? null;
+            if ($r !== null && $cell($r) !== ($l['recommended'] ?? '')) $entries[] = ['build' => '', 'link' => $l['link'], 'edit' => true, 'recommended' => $l['recommended'] ?? ''];
+        }
+        if ($entries) $out[] = ['id' => (string)$g['id'], 'title' => src_sheet_name($g), 'set' => ['_builds' => ['mode' => 'builds', 'builds' => $entries]]];
+    }
+    return $out;
+}

@@ -71,6 +71,7 @@ try {
     if (empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
         fail('That was too much to upload at once. Try fewer or smaller pictures.', 413);
     }
+    post_unpack(); // the rows' fields, packed in one by the form (inc/bootstrap.php)
     if (!empty($_POST['website'])) reply(['ok' => true]); // honeypot
 
     $kind = in_array($_POST['kind'] ?? '', ['edit', 'resource', 'mod', 'modedit'], true) ? $_POST['kind'] : 'game';
@@ -109,8 +110,18 @@ try {
     if ($kind === 'mod' || $kind === 'modedit') {
     /* ---------------- a mod, or a correction to one ---------------- */
     $v = mod_values_from_post($str, $pick, $url, fn(string $m, string $f) => fail($m, 400, $f));
+    // rows of "Downloads & links" with an uploaded file instead of a link (link_file[] = its upload token)
+    $linkFiles = [];
+    foreach ((array)($_POST['link_file'] ?? []) as $i => $ftok) {
+        $ftok = trim((string)$ftok);
+        if ($ftok === '') continue;
+        if (trim((string)($_POST['link_url'][$i] ?? '')) !== '') fail('A row has a link and an uploaded file: keep one of the two in each row.', 400, 'links');
+        $os = mod_os_list((string)($_POST['link_os'][$i] ?? ''));
+        $linkFiles[] = ['token' => $ftok, 'label' => mb_substr(trim((string)($_POST['link_label'][$i] ?? '')), 0, 40), 'version' => mb_substr(trim((string)($_POST['link_version'][$i] ?? '')), 0, 60),
+            'det' => array_filter(['platforms' => $os, 'info' => mod_dl_info_from_post($_POST, 'link_mi', $i)])];
+    }
     if ($kind === 'mod') {
-        if (!$v['links']) fail('Please add at least one link where the mod can be downloaded.', 400, 'links');
+        if (!$v['links'] && !$linkFiles && !array_filter((array)($_POST['build_token'] ?? []))) fail('Please add a link where the mod can be downloaded, or upload its file.', 400, 'links');
         if ($v['fullDescription'] === '') fail('Please tell us a bit about the mod.', 400, 'fullDescription');
     }
     $imageUrls = array_values(array_filter(array_map('trim', preg_split('/\s+/', $str('image_urls', 3000, 'list of picture links', true)) ?: [])));
@@ -120,7 +131,7 @@ try {
     if ($kind === 'modedit') {
         $changes = mod_changes($v, $mod);
         $shotOrder = submission_shot_order($game);
-        if (!$changes && !$imageUrls && $shotOrder === null && mb_strlen($note) < 5) {
+        if (!$changes && !$imageUrls && $shotOrder === null && trim($note) === '' && !array_filter((array)($_POST['build_token'] ?? [])) && empty($linkFiles)) {
             fail('You didn\'t change anything yet. Fix the wrong info in the form, or tell us what\'s wrong in the note.', 400, 'note');
         }
         $data = ['changes' => $changes];
@@ -187,6 +198,7 @@ try {
 
     $links = [];
     $types = (array)($_POST['link_type'] ?? []);
+    $linkFiles = []; // rows with an uploaded file instead of a link (link_file[] = its upload token)
     $labels = (array)($_POST['link_label'] ?? []);
     $versions = (array)($_POST['link_version'] ?? []);
     $urls = (array)($_POST['link_url'] ?? []);
@@ -194,16 +206,21 @@ try {
     // them (an old page still open) keeps what the game has
     $hasDetails = isset($_POST['link_status']);
     $curDetails = [];
-    if (!$hasDetails && $kind === 'edit' && isset($game)) foreach (game_form_values($game)['links'] as $cl) $curDetails[$cl['url']] = array_intersect_key($cl, array_flip(['status', 'released', 'age', 'author']));
+    $curSheet = []; // the game's own sheet fields per link (a correction)
+    if ($kind === 'edit' && isset($game)) foreach (game_form_values($game)['links'] as $cl) $curSheet[$cl['url']] = (array)($cl['sheet'] ?? []);
+    if (!$hasDetails && $kind === 'edit' && isset($game)) foreach (game_form_values($game)['links'] as $cl) $curDetails[$cl['url']] = array_intersect_key($cl, array_flip(['status', 'released', 'age', 'author', 'sheet', 'recommended', 'arch']));
     foreach ($urls as $i => $u) {
         $u = trim((string)$u);
-        if ($u === '') continue;
-        if (!$url($u)) fail('One of the links doesn\'t look like a web address (it should start with https://).', 400, 'links');
+        $ftok = trim((string)($_POST['link_file'][$i] ?? ''));
+        if ($u === '' && $ftok === '') continue;
+        if ($u !== '' && $ftok !== '') fail('A row can have a link or an uploaded file, not both. Remove one of them.', 400, 'links');
+        if ($ftok === '' && !$url($u)) fail('One of the links doesn\'t look like a web address (it should start with https://).', 400, 'links');
         $t = (string)($types[$i] ?? 'download');
         $t = isset(SUBMIT_LINK_TYPES[$t]) ? $t : 'download';
+        if ($ftok !== '' && !in_array($t, ['download', 'play', 'source'], true)) $t = 'download'; // an uploaded file is a download
         // a version only for what can be played or downloaded
-        $ver = in_array($t, ['download', 'play', 'source'], true) ? mb_substr(trim((string)($versions[$i] ?? '')), 0, 30) : '';
-        $det = ['status' => '', 'released' => '', 'age' => '', 'author' => ''];
+        $ver = in_array($t, ['download', 'play', 'source'], true) ? mb_substr(trim((string)($versions[$i] ?? '')), 0, 60) : '';
+        $det = ['status' => '', 'released' => '', 'age' => '', 'author' => '', 'sheet' => []];
         if (in_array($t, ['download', 'play', 'source'], true)) {
             if (!$hasDetails) $det = ($curDetails[$u] ?? []) + $det;
             else {
@@ -213,14 +230,32 @@ try {
                 if ($rel !== '' && !preg_match('/^\d{4}(-\d{2}(-\d{2})?)?$/', $rel)) fail('A release date should look like 2019, 2019-05 or 2019-05-01.', 400, 'links');
                 $det['released'] = $rel;
                 $det['age'] = mb_substr(trim((string)($_POST['link_age'][$i] ?? '')), 0, 20);
+                $det['arch'] = isset(DOWNLOAD_ARCHES[$a = (string)($_POST['link_arch'][$i] ?? '')]) ? $a : '';
                 $det['author'] = implode(', ', array_values(array_unique(array_filter(array_map(fn($x) => mb_substr(trim($x), 0, 80), explode(',', (string)($_POST['link_author'][$i] ?? '')))))));
+                // the rest of what the archive's sheet keeps about a version (inc/version_fields.php)
+                $det['sheet'] = version_sheet_from_post($_POST, 'link_sx', $i) ?? ($curDetails[$u]['sheet'] ?? []);
+                // fields the form doesn't show (screenshots link and id, added to the sheet) stay as the game has them
+                foreach (array_merge(VERSION_SHEET_BACKEND, VERSION_SHEET_AUTO) as $bk) if (isset($curSheet[$u][$bk])) $det['sheet'][$bk] = $curSheet[$u][$bk];
+                $det['sheet'] = version_sheet_clean($det['sheet']);
+                $det['recommended'] = ($_POST['link_rec'][$i] ?? '') === '1';
             }
+            $det['recommended'] = (bool)($det['recommended'] ?? false);
+        }
+        if ($ftok !== '') {
+            // an uploaded file in this row: it becomes one of the submission's files (below), not a link
+            $linkFiles[] = ['token' => $ftok, 'label' => mb_substr(trim((string)($labels[$i] ?? '')), 0, 40), 'version' => $ver, 'det' => $det];
+            continue;
         }
         $links[] = ['type' => $t, 'label' => mb_substr(trim((string)($labels[$i] ?? '')), 0, 40), 'url' => $u, 'version' => $ver] + $det;
     }
     // no limit for a normal game (some have many versions); only a guard against a form filled by a bot
     if (count($links) > 1000) fail('That are too many links in one go.', 400, 'links');
     $v['links'] = $links;
+    // how the versions are listed on the game page (inc/version_fields.php), kept as its label
+    if (isset($_POST['versionOrder'])) {
+        $vo = (string)$_POST['versionOrder'];
+        $v['versionOrder'] = VERSION_ORDERS[isset(VERSION_ORDERS[$vo]) ? $vo : ''];
+    }
 
     // trailers / gameplay videos, one per line: YouTube or a video file
     $v['videos'] = parse_video_lines($str('videos', 3000, 'list of videos', true), $badVideos);
@@ -228,7 +263,8 @@ try {
     if (count($v['videos']) > SUBMIT_MAX_VIDEOS) fail('Please share at most ' . SUBMIT_MAX_VIDEOS . ' videos.', 400, 'videos');
 
     if ($kind === 'game') {
-        if ($v['status'] !== 'Upcoming' && !$links) fail('Please add at least one link where the game can be found.', 400, 'links');
+        // a link, or an uploaded file (it gets its download when the submission is accepted)
+        if ($v['status'] !== 'Upcoming' && !$links && !$linkFiles && !array_filter((array)($_POST['build_token'] ?? []))) fail('Please add a link where the game can be found, or upload its files.', 400, 'links');
         if ($v['fullDescription'] === '') fail('Please tell us a bit about the game.', 400, 'fullDescription');
     }
 
@@ -236,6 +272,16 @@ try {
     foreach ($imageUrls as $u) if (!$url($u)) fail('One of the picture links doesn\'t look like a web address.', 400, 'image_urls');
 
     /* ---------------- what changed (corrections) ---------------- */
+    if ($kind === 'edit') {
+        // what the game has that the form has no box for (a character or platform outside its lists, from the
+        // sheet): kept as it is, so it isn't taken out (or counted as a change)
+        $curNow = game_form_values($game);
+        foreach (['characters' => SUBMIT_CHARACTERS, 'platforms' => SUBMIT_PLATFORMS, 'genres' => $known['genre'], 'tags' => $known['other'], 'warnings' => SUBMIT_WARNINGS] as $k => $list) {
+            $lower = array_map('mb_strtolower', $list);
+            $keep = array_filter((array)($curNow[$k] ?? []), fn($x) => !in_array(mb_strtolower((string)$x), $lower, true));
+            if ($keep) $v[$k] = array_values(array_unique(array_merge($v[$k], $keep)));
+        }
+    }
     $data = ['values' => $v];
     if ($kind === 'edit') {
         $cur = game_form_values($game);
@@ -249,21 +295,29 @@ try {
                 $b = (array)$b;
                 sort($b);
             }
+            // the form shows the links per platform (js/row-groups.js): only an order change within a platform counts
+            if ($k === 'links') {
+                $a = submission_links_grouped((array)$a);
+                $b = submission_links_grouped((array)$b);
+            }
             if ($k === 'engine' && $val === 'Unknown' && ($b === '' || $b === 'Unknown')) continue;
             if ($k === 'playtime' && $val === 'Unknown' && ($b === '' || $b === 'Unknown')) continue;
             if ($a != $b) $changes[$k] = $val;
         }
         // the pictures: new order, removed, cropped or added ones
         $shotOrder = submission_shot_order($game);
-        if (!$changes && !$imageUrls && $shotOrder === null && mb_strlen($note) < 5 && !array_filter((array)($_POST['build_token'] ?? []))) {
+        if (!$changes && !$imageUrls && $shotOrder === null && trim($note) === '' && !array_filter((array)($_POST['build_token'] ?? [])) && empty($linkFiles)) {
             fail('You didn\'t change anything yet. Fix the wrong info in the form, or tell us what\'s wrong in the note.', 400, 'note');
         }
         $data = ['changes' => $changes];
     }
     $data['imageUrls'] = $imageUrls;
 
-    // game files the member uploaded (api/submit-build.php): waiting on the file server, no build id yet
-    if (array_filter((array)($_POST['build_token'] ?? []))) {
+    } // end of games and corrections
+
+    // game (or mod) files the member uploaded (api/submit-build.php): waiting on the file server, no build id yet
+    $linkFiles ??= [];
+    if ($kind !== 'resource' && (array_filter((array)($_POST['build_token'] ?? [])) || $linkFiles)) {
         require_once __DIR__ . '/../inc/submit_builds.php';
         $me = current_user();
         $ups = $_SESSION['sub_build_uploads'] ?? [];
@@ -274,8 +328,38 @@ try {
             $t = (string)$t;
             $u = $ups[$t] ?? null;
             if ($t === '' || !$u || !$me || (int)$u['user'] !== (int)$me['id'] || ($u['md5'] ?? '') === '') continue; // not (fully) uploaded
-            $files[] = ['token' => $t, 'name' => $u['name'], 'size' => (int)$u['size'], 'md5' => $u['md5'],
-                'label' => mb_substr(trim((string)($bLabels[$i] ?? '')), 0, 40), 'version' => mb_substr(trim((string)($bVersions[$i] ?? '')), 0, 30)];
+            $file = ['token' => $t, 'name' => $u['name'], 'size' => (int)$u['size'], 'md5' => $u['md5'],
+                'label' => mb_substr(trim((string)($bLabels[$i] ?? '')), 0, 40), 'version' => mb_substr(trim((string)($bVersions[$i] ?? '')), 0, 60)];
+            // "About this version" of the file: status, release date, age, makers and the sheet's other fields
+            $det = [];
+            if (isset(VERSION_STATUSES[$st = (string)($_POST['build_status'][$i] ?? '')])) $det['status'] = $st;
+            if (preg_match('/^\d{4}(-\d{2}(-\d{2})?)?$/', $rel = trim((string)($_POST['build_released'][$i] ?? '')))) $det['released'] = $rel;
+            if (($age = mb_substr(trim((string)($_POST['build_age'][$i] ?? '')), 0, 20)) !== '') $det['age'] = $age;
+            if ($au = array_values(array_unique(array_filter(array_map(fn($x) => mb_substr(trim($x), 0, 80), explode(',', (string)($_POST['build_author'][$i] ?? ''))))))) $det['author'] = $au;
+            if ($sx = version_sheet_from_post($_POST, 'build_sx', $i)) $det['sheet'] = $sx;
+            if (($_POST['build_rec'][$i] ?? '') === '1') $det['recommended'] = true; // listed first for its platform
+            if (isset(DOWNLOAD_ARCHES[$a = (string)($_POST['build_arch'][$i] ?? '')])) $det['arch'] = $a;
+            if ($det) $file['details'] = $det;
+            $files[] = $file;
+        }
+        // files uploaded in a row of "Downloads & links": that row's platform, version and "About this version"
+        foreach ($linkFiles as $lf) {
+            $u = $ups[$lf['token']] ?? null;
+            if (!$u || !$me || (int)$u['user'] !== (int)$me['id'] || ($u['md5'] ?? '') === '') continue; // not (fully) uploaded
+            $file = ['token' => $lf['token'], 'name' => $u['name'], 'size' => (int)$u['size'], 'md5' => $u['md5'], 'label' => $lf['label'], 'version' => $lf['version']];
+            $ld = $lf['det'];
+            $det = [];
+            if (isset(VERSION_STATUSES[(string)($ld['status'] ?? '')])) $det['status'] = (string)$ld['status'];
+            if (($r = (string)($ld['released'] ?? '')) !== '') $det['released'] = $r;
+            if (($a = (string)($ld['age'] ?? '')) !== '') $det['age'] = $a;
+            if ($au = array_values(array_filter(array_map('trim', explode(',', (string)($ld['author'] ?? '')))))) $det['author'] = $au;
+            if (!empty($ld['sheet'])) $det['sheet'] = $ld['sheet'];
+            if (!empty($ld['recommended'])) $det['recommended'] = true;
+            if (isset(DOWNLOAD_ARCHES[(string)($ld['arch'] ?? '')])) $det['arch'] = (string)$ld['arch'];
+            if (!empty($ld['platforms'])) $det['platforms'] = array_values($ld['platforms']); // a mod file: what it runs on
+            if (!empty($ld['info'])) $det['info'] = (array)$ld['info']; // ... and its own info (status, tags, description…)
+            if ($det) $file['details'] = $det;
+            $files[] = $file;
         }
         if (count($files) > SUBMIT_BUILD_MAX_FILES) fail('At most ' . SUBMIT_BUILD_MAX_FILES . ' files per submission.', 400, 'builds');
         if ($files) {
@@ -283,7 +367,6 @@ try {
             $GLOBALS['SUB_FILES_SENT'] = array_column($files, 'token'); // forgotten in the session once the submission is saved
         }
     }
-    } // end of games and corrections
 
     // limits: 6 an hour / 25 a day per address; logged-in members 60 an hour / 250 a day per account
     $rateUser = current_user();

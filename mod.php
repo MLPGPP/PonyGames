@@ -65,11 +65,12 @@ $tags = array_filter((array)($mod['tags'] ?? []), 'is_array');
 
 $facts = [];
 $facts['For'] = '<a href="' . h(mod_base_path($baseName)) . '">' . h($baseName) . '</a>';
+if ($ponyGame = mod_base_game($baseName)) $facts['Game page'] = '<a href="' . h(game_path($ponyGame)) . '">' . h((string)$ponyGame['title']) . '</a> <span class="muted">(pony game)</span>';
 if (trim((string)($mod['gameVersion'] ?? '')) !== '') $facts['Game version'] = h((string)$mod['gameVersion']);
 if (trim((string)($mod['requires'] ?? '')) !== '') $facts['Requires'] = h((string)$mod['requires']);
 if (isset(MOD_STATUSES[$mod['status'] ?? ''])) $facts['Status'] = h(MOD_STATUSES[$mod['status']]);
 if (isset(MOD_DISTRIBUTING[$mod['distributing'] ?? ''])) $facts['Price'] = h(MOD_DISTRIBUTING[$mod['distributing']]);
-if ($pl = mod_platforms($mod)) $facts['Platforms'] = h(implode(', ', $pl));
+if ($pl = mod_platforms($mod)) $facts['Platforms'] = h(implode(', ', platforms_sorted($pl)));
 if (!empty($mod['characters'])) $facts['Characters'] = h(implode(', ', (array)$mod['characters']));
 if (($r = release_text((string)($mod['releaseDate'] ?? ''))) !== '') $facts['Released'] = h($r);
 if (($a = release_text((string)($mod['dateAdded'] ?? ''))) !== '') $facts['Added'] = h($a);
@@ -85,10 +86,9 @@ $cid = 'm' . $mod['id'];
 $item = community_items()[$cid];
 $summary = community_summary($cid);
 $posts = community_posts($cid, $me);
-// downloads: the archive's count (games.mare.by/m/count/all) when the mod has builds there, else the clicks counted here
+// downloads: counted here (clicks on its download links), on top of the archive's count from before (download_baselines())
 require_once __DIR__ . '/inc/archive_counts.php';
-$archiveDl = mod_archive_downloads($mod);
-$dl = $archiveDl ?? (int)($summary['downloads'] ?? 0);
+$dl = (int)($summary['downloads'] ?? 0);
 $pl = (int)($summary['plays'] ?? 0);
 
 render_page_start($title . ' (' . $baseName . ' mod)', 'games', $short !== '' ? $short : mb_substr($description, 0, 155), false, [
@@ -200,34 +200,91 @@ render_page_start($title . ' (' . $baseName . ' mod)', 'games', $short !== '' ? 
           </ul>
 <?php endif; ?>
           <p class="game__counters"<?= $dl + $pl ? '' : ' hidden' ?>>
-            <span title="<?= $archiveDl !== null ? 'Downloads of its builds from the archive' : 'Times a download link was clicked (once per visitor per day)' ?>"<?= $dl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg> <b data-click-count="download"><?= number_format($dl) ?></b> download<?= $dl === 1 ? '' : 's' ?></span>
+            <span title="Downloads: clicks on its download links (once per visitor per day), with the archive's count from before the site counted them"<?= $dl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg> <b data-click-count="download"><?= number_format($dl) ?></b> download<?= $dl === 1 ? '' : 's' ?></span>
             <span title="Times it was opened to play in the browser"<?= $pl ? '' : ' hidden' ?>><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg> <b data-click-count="play"><?= number_format($pl) ?></b> play<?= $pl === 1 ? '' : 's' ?></span>
           </p>
           <div class="game__links">
-<?php foreach ($entries as $d): $type = classify_download($d);
-    // clicks count as downloads (or plays), as for games; the maker's site doesn't count
-    $track = $type === 'source' || !empty($d['_site']) ? '' : ' data-track="' . ($type === 'web' ? 'play' : 'download') . '" data-track-game="' . h($cid) . '"'; ?>
-            <div class="download-row">
-              <div class="download-row__btns">
-                <a class="download-row__btn" href="<?= h((string)$d['url']) ?>" target="_blank" rel="noopener noreferrer"<?= $track ?>><?= h((string)($d['buttonText'] ?? $btnText[$type])) ?></a>
-              </div>
-              <span class="download-row__info">
-                <span class="download-row__label"><?= h((string)($d['label'] ?? '') ?: mod_download_distributor($d)) ?></span>
 <?php
-    // what it runs on, and where it's handed out ("Windows, Linux · on Modrinth")
-    $os = implode(', ', array_intersect_key(MOD_OS, array_flip((array)($d['platforms'] ?? []))));
-    $pf = empty($d['_site']) ? mod_download_distributor($d) : '';
+// one download as a row: its button (and the archive mirror), its label, where it's handed out
+$row = function (array $d, bool $withVersion = false) use ($cid, $btnText): string {
+    $type = classify_download($d);
+    // clicks count as downloads (or plays), as for games; the maker's site doesn't count
+    $track = $type === 'source' || !empty($d['_site']) ? '' : ' data-track="' . ($type === 'web' ? 'play' : 'download') . '" data-track-game="' . h($cid) . '"'
+        . ' data-track-build="' . h(download_build_key($d)) . '"'; // a mirror counts for the same build
+    $out = '<div class="download-row"><div class="download-row__btns">'
+        . '<a class="download-row__btn" href="' . h((string)$d['url']) . '" target="_blank" rel="noopener noreferrer"' . $track . '>' . h(!empty($d['_site']) ? (string)$d['buttonText'] : $btnText[$type]) . '</a>';
+    foreach (empty($d['_site']) ? mod_build_mirrors($d) : [] as $mi) { // a build in the archive: its mirror, as for games
+        $out .= '<a class="download-row__btn download-row__btn--mirror" href="' . h($mi['url']) . '" target="_blank" rel="noopener noreferrer"' . $track . '>' . h($mi['label']) . '</a>';
+    }
     $shown = trim((string)($d['label'] ?? '')) ?: mod_download_distributor($d);
+    $pf = empty($d['_site']) ? mod_download_distributor($d) : '';
     $on = $pf !== '' && $pf !== $shown && $pf !== 'Website' ? 'on ' . $pf : '';
-    if (($line = implode(' · ', array_filter([$os, $on]))) !== ''): ?>
-                <span class="download-row__version"><?= h($line) ?></span>
+    $out .= '</div><span class="download-row__info"><span class="download-row__label">' . h($shown) . '</span>';
+    if ($on !== '') $out .= '<span class="download-row__version">' . h($on) . '</span>';
+    if ($withVersion && trim((string)($d['version'] ?? '')) !== '') $out .= '<span class="download-row__version">' . h((string)$d['version']) . '</span>';
+    if (empty($d['_site']) && ($size = archive_download_size($d, 'mods')) !== '') $out .= '<span class="download-row__size" title="Size of the download">' . h($size) . '</span>';
+    return $out . '</span></div>';
+};
+// the downloads per platform (as on a game's page); in a platform, a version can have several files (the mod and
+// a launcher…): picking a version shows them all. Files without a version ("also needed") show with every version.
+$plain = $blocks = [];
+foreach ($entries as $d) {
+    if (!empty($d['_site']) || classify_download($d) === 'source') { $plain[] = $d; continue; } // the maker's site, mod pages: below
+    $oses = array_values(array_intersect(array_keys(MOD_OS), (array)($d['platforms'] ?? []))) ?: [''];
+    foreach ($oses as $os) $blocks[$os][] = $d;
+}
+// downloads for all platforms ('') go along in each platform block when there are platform blocks
+if (isset($blocks['']) && count($blocks) > 1) {
+    foreach ($blocks as $os => &$list) if ($os !== '') $list = array_merge($list, $blocks['']);
+    unset($list, $blocks['']);
+}
+uksort($blocks, fn($a, $b) => platform_rank($a === '' ? '' : MOD_OS[$a]) <=> platform_rank($b === '' ? '' : MOD_OS[$b])); // Windows, Mac, Linux, …, Source last
+foreach ($blocks as $os => $list):
+    $bName = $os === '' ? 'Download' : MOD_OS[$os];
+    $bVersions = $bExtra = [];
+    foreach ($list as $d) {
+        $vn = trim((string)($d['version'] ?? ''));
+        if ($vn === '') $bExtra[] = $d; else $bVersions[$vn][] = $d;
+    }
+    $bVNames = array_map('strval', array_keys($bVersions));
+    usort($bVNames, fn($x, $y) => strnatcasecmp($y, $x)); // the newest version first (2.0 before 1.10 before 1.9) ?>
+            <div class="dl-platform dl-platform--mod" data-dl-platform>
+              <div class="dl-platform__head">
+                <span class="dl-platform__name"><?= function_exists('platform_icon') ? platform_icon($bName) : '' ?><?= h($bName) ?></span>
+                <span class="dl-platform__meta">
+<?php if (count($bVNames) === 1): ?>                  <span class="dl-platform__version"><?= h((string)$bVNames[0]) ?></span>
+<?php elseif (count($bVNames) > 1): ?>                  <span class="dl-platform__count"><?= count($bVNames) ?> versions</span>
 <?php endif; ?>
-<?php if (!empty($d['version'])): ?>
-                <span class="download-row__version"><?= h((string)$d['version']) ?></span>
+                </span>
+              </div>
+<?php if (count($bVNames) > 1): ?>
+              <select class="dl-platform__select" data-dl-select aria-label="<?= h($bName) ?> version">
+<?php foreach ($bVNames as $i => $vn): ?>                <option value="<?= $i ?>"><?= h((string)$vn) ?></option>
+<?php endforeach; ?>
+              </select>
 <?php endif; ?>
-              </span>
+<?php foreach ($bVNames as $i => $vn): ?>
+              <div class="dl-version-panel" data-dl-panel="<?= $i ?>"<?= $i > 0 ? ' hidden' : '' ?>>
+<?php foreach ($bVersions[$vn] as $d) echo $row($d); ?>
+<?php $vx = []; foreach ($bVersions[$vn] as $d) if ($vx = mod_dl_display($mod, $d)) break; // this version's own info (status, tags, description…)
+    if ($vx): ?>
+                <details class="dl-version-more"><summary>More about this version</summary>
+                  <dl>
+<?php foreach ($vx as [$vl, $vv]): ?>                    <dt><?= h($vl) ?></dt><dd><?= nl2br(h($vv)) ?></dd>
+<?php endforeach; ?>
+                  </dl>
+                </details>
+<?php endif; ?>
+              </div>
+<?php endforeach; ?>
+<?php if ($bExtra): ?>
+<?php if ($bVNames): ?>              <p class="dl-also">Also needed</p>
+<?php endif; ?>
+<?php foreach ($bExtra as $d) echo $row($d); ?>
+<?php endif; ?>
             </div>
 <?php endforeach; ?>
+<?php foreach ($plain as $d) echo $row($d, true); ?>
 <?php if (!$entries): ?>
             <p class="muted">No download links yet.</p>
 <?php endif; ?>

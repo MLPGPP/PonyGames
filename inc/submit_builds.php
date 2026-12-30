@@ -66,7 +66,9 @@ function submit_build_publish(array $f, array $games): array
     // the same mirrors a build gets in the game editor (inc/content.php: a row with a build id)
     $d = array_filter(['label' => $label, 'version' => trim((string)($f['version'] ?? '')), 'url' => 'https://games.mare.by/' . $build,
         'buttonText' => 'Download', 'md5' => $md5], fn($x) => $x !== '')
-        + ['mirrors' => [['url' => 'https://mlpgames.mariusdavid.fr/' . $build, 'label' => 'Scrogne'], ['url' => 'https://mlpgames.cloppad.com/' . $build, 'label' => 'Autumn']]];
+        + ['mirrors' => [['url' => 'https://mlpgames.mariusdavid.fr/' . $build, 'label' => 'Scrogne'], 
+            ['url' => 'https://mlpgames.cloppad.com/' . $build, 'label' => 'Autumn']]];
+    $d += array_intersect_key((array)($f['details'] ?? []), array_flip(['status', 'released', 'age', 'author', 'sheet', 'recommended', 'arch'])); // "About this version" from the form
     $out = [$d];
     if (fb_is_swf($name) && fb_flash_enabled()) {
         fb_flash_copy($build, $name);
@@ -80,24 +82,65 @@ function submit_build_publish(array $f, array $games): array
  * The files of a submission into the archive, as downloads of game $g. Returns [game, what happened].
  * A file that fails stays waiting (and is said in the notes); the others go on.
  */
-function submission_add_builds(array $g, array $files, array $games): array
+/**
+ * The same for a mod: the file goes from the waiting folder (in the games' source) to the next free
+ * mod build number in the mods' source (copied across, then the waiting one deleted), as the admin's
+ * "Upload build" in the mod editor does. Returns the mod's download (games.mare.by/m/<number>).
+ */
+function submit_build_publish_mod(array $f, array $mods): array
+{
+    require_once __DIR__ . '/mods.php';
+    fb_collection('games');
+    $gSource = fb_source();
+    $name = fb_file_name((string)$f['name']);
+    $waiting = dirname(submit_pending_file($f));
+    if (!in_array($name, fb_files($waiting), true)) throw new RuntimeException('the file is not in the waiting folder ' . $waiting . ' (anymore)');
+    if (!fb_mods_enabled()) throw new RuntimeException('there is no folder for mod builds on the file server (FILEBROWSER_MODS_SOURCE)');
+    fb_collection('mods');
+    try {
+        $mSource = fb_source();
+        $build = fb_new_build_folder($mods);
+        $dir = fb_builds_path() . '/' . $build;
+        fb_patch('copy', $gSource, $waiting . '/' . $name, $mSource, $dir . '/' . $name, false);
+        submit_build_check_folder($build, $name);
+        $md5 = strtoupper((string)($f['md5'] ?? ''));
+        if (!preg_match('/^[0-9A-F]{32}$/', $md5)) $md5 = fb_md5($dir . '/' . $name);
+        fb_write_hash($build, $md5);
+    } finally {
+        fb_collection('games');
+    }
+    try { fb_delete($waiting); } catch (Throwable $e) { /* left in the waiting folder: harmless */ }
+    $label = trim((string)($f['label'] ?? '')) ?: 'Download';
+    $d = array_filter(['label' => $label, 'version' => trim((string)($f['version'] ?? '')), 'url' => mod_build_url($build), 'build' => (string)$build, 'md5' => $md5], fn($x) => $x !== '');
+    if ($os = (array)($f['details']['platforms'] ?? []) ?: mod_os_list($label)) $d['platforms'] = array_values($os); // given in the form, else "Windows" as the label
+    if (!empty($f['details']['info'])) $d['info'] = (array)$f['details']['info']; // its own info: made relative to the mod when it's saved
+    return [$d];
+}
+
+function submission_add_builds(array $g, array $files, array $games, bool $mod = false): array
 {
     $notes = [];
     $downloads = array_values((array)($g['downloads'] ?? []));
     $plats = array_values((array)($g['platforms'] ?? []));
     foreach ($files as $f) {
         try {
-            $new = submit_build_publish($f, $games);
+            $new = $mod ? submit_build_publish_mod($f, $games) : submit_build_publish($f, $games);
             foreach ($new as $d) $downloads[] = $d;
-            if (!in_array($new[0]['label'], $plats, true) && $new[0]['label'] !== 'Download') $plats[] = $new[0]['label'];
+            if (!$mod && !in_array($new[0]['label'], $plats, true) && $new[0]['label'] !== 'Download') $plats[] = $new[0]['label'];
             $notes[] = $f['name'] . ' → build ' . preg_replace('#.*/#', '', $new[0]['url']);
         } catch (Throwable $e) {
             $notes[] = $f['name'] . ': not put in the archive (' . $e->getMessage() . ')';
         }
     }
+    if ($mod) { // a mod: no game platforms; a download's own info only where it differs from the mod's
+        foreach ($downloads as &$d) { $oi = mod_dl_info_own($g, (array)($d['info'] ?? [])); if ($oi) $d['info'] = $oi; else unset($d['info']); }
+        unset($d);
+        $g['downloads'] = $downloads;
+        return [$g, $notes];
+    }
     $g['downloads'] = $downloads ?: null;
     $g['platforms'] = $plats;
-    return [$g, $notes];
+    return [$mod ? downloads_one_recommended(version_shots_ids($g)) : game_sync_versions(downloads_one_recommended(version_shots_ids($g))), $notes];
 }
 
 /** Deletes the waiting files of a submission (rejected or deleted) */
